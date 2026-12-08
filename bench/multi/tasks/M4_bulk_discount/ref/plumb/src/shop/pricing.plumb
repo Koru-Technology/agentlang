@@ -1,0 +1,67 @@
+module shop.pricing
+
+pub fn line_price(product: model.Product, qty: Int) -> Int:
+    why "price of qty units of a product"
+    example line_price(product: fx.widget, qty: 3) == 750
+    return product.price_cents * qty
+
+pub fn tier_discount_percent(tier: model.Tier) -> Int:
+    why "standard 0, silver 5, gold 10"
+    example tier_discount_percent(model.Tier.gold) == 10
+    match tier:
+        case model.Tier.standard:
+            return 0
+        case model.Tier.silver:
+            return 5
+        case model.Tier.gold:
+            return 10
+
+pub fn coupon_percent(code: Text) -> Result[Int, Text]:
+    why "percent off for a coupon code (case and surrounding spaces ignored); empty is 0; unknown codes are an error"
+    example coupon_percent(" vip15 ") == ok(15)
+    example coupon_percent("") == ok(0)
+    example coupon_percent("nope").is_err() == true
+    c = code.trim().upper()
+    if c == "":
+        return ok(0)
+    if c == "WELCOME5":
+        return ok(5)
+    if c == "VIP15":
+        return ok(15)
+    return err("unknown coupon")
+
+pub fn lines_subtotal(products: List[model.Product], lines: List[model.Line]) -> Result[Int, Text]:
+    why "sum of the line prices; an error for an unknown sku or a quantity below 1"
+    example lines_subtotal(products: [fx.widget], lines: [model.Line(sku: "W1", qty: 2)]) == ok(500)
+    example lines_subtotal(products: [], lines: [model.Line(sku: "W1", qty: 2)]).is_err() == true
+    total = 0
+    for l in lines:
+        match catalog.find_product(products: products, sku: l.sku):
+            case none:
+                return err("unknown sku: " ++ l.sku)
+            case some(p):
+                if l.qty < 1:
+                    return err("bad quantity")
+                total = total + line_price(product: p, qty: l.qty)
+    return ok(total)
+
+pub fn discount_cents(subtotal: Int, tier: model.Tier, coupon: Text) -> Result[Int, Text]:
+    why "the larger of the tier discount and the coupon discount (they do not add up)"
+    example discount_cents(subtotal: 1000, tier: model.Tier.gold, coupon: "WELCOME5") == ok(100)
+    example discount_cents(subtotal: 1000, tier: model.Tier.standard, coupon: "VIP15") == ok(150)
+    percent = tier_discount_percent(tier).max(coupon_percent(coupon)?)
+    return ok(money.percent_of(cents: subtotal, percent: percent))
+
+fn bulk_discount_cents(products: List[model.Product], lines: List[model.Line]) -> Result[Int, Text]:
+    why "10% of the line price for every line with a quantity of 10 or more; an error for an unknown sku"
+    example bulk_discount_cents(products: fx.products, lines: [model.Line(sku: "W1", qty: 10), model.Line(sku: "G1", qty: 9)]) == ok(250)
+    example bulk_discount_cents(products: fx.products, lines: [model.Line(sku: "zz", qty: 1)]).is_err() == true
+    total = 0
+    for l in lines:
+        match catalog.find_product(products: products, sku: l.sku):
+            case none:
+                return err("unknown sku: " ++ l.sku)
+            case some(p):
+                if l.qty >= 10:
+                    total = total + money.percent_of(cents: line_price(product: p, qty: l.qty), percent: 10)
+    return ok(total)

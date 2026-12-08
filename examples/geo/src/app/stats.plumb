@@ -1,0 +1,15 @@
+module app.stats
+
+pub fn mean(xs: List[Float]) -> Float:
+    why "average used by report totals"
+    requires xs.len() > 0
+    ensures result >= xs.min_float().unwrap_or(0.0)
+    example mean([1.0, 3.0]) == 2.0
+    total = xs.sum_float()
+    count = xs.len().to_float()
+    return total / count
+
+property "mean is within bounds":
+    forall xs: List[Float]
+    let m = mean([1.0] ++ xs)
+    expect m <= 100000.0

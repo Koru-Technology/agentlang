@@ -1,0 +1,12 @@
+module app.solution
+
+pub fn order_tasks(deps: Map[Text, List[Text]]) -> Result[List[Text], Text]:
+    why "dependency order of all tasks, ties broken by the smallest name"
+    example order_tasks({"deploy": ["build", "test"], "test": ["build"], "build": [], "docs": []}) == ok(["build", "docs", "test", "deploy"])
+    example order_tasks({"a": ["b"], "b": ["a"]}).is_err() == true
+    todo
+
+pub fn blocked_by(deps: Map[Text, List[Text]], task: Text) -> Result[List[Text], Text]:
+    why "sorted names of all tasks that transitively depend on task"
+    example blocked_by(deps: {"deploy": ["build", "test"], "test": ["build"], "build": [], "docs": []}, task: "build") == ok(["deploy", "test"])
+    todo

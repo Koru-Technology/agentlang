@@ -1,0 +1,14 @@
+{
+  "tree_hash": "a0639449047bc264",
+  "items": {
+    "app.solution.Interval": {
+      "body": "438d13fa6b89857c"
+    },
+    "app.solution.merge_intervals": {
+      "body": "456a10f4b1e543f3",
+      "tests": "cfc47b6da982687f",
+      "effects": [],
+      "overrides": []
+    }
+  }
+}

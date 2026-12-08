@@ -1,0 +1,21 @@
+module shop.money
+
+pub fn percent_of(cents: Int, percent: Int) -> Int:
+    why "percent of a non-negative amount, rounded to the nearest cent, halves up"
+    example percent_of(cents: 1002, percent: 25) == 251
+    example percent_of(cents: 1000, percent: 0) == 0
+    return (cents * percent + 50) // 100
+
+pub fn basis_points_of(cents: Int, bp: Int) -> Int:
+    why "bp/10000 of a non-negative amount, rounded to the nearest cent, halves up"
+    example basis_points_of(cents: 1000, bp: 1750) == 175
+    return (cents * bp + 5000) // 10000
+
+pub fn format_cents(cents: Int) -> Text:
+    why "1205 is $12.05, -50 is -$0.50"
+    example format_cents(1205) == "$12.05"
+    example format_cents(-50) == "-$0.50"
+    example format_cents(7) == "$0.07"
+    sign = "-" if cents < 0 else ""
+    c = cents.abs()
+    return sign ++ "$" ++ (c // 100).to_text() ++ "." ++ (c % 100).to_text().pad_left(width: 2, fill: "0")

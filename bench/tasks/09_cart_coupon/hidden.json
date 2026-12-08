@@ -1,0 +1,22 @@
+{"cases": [
+  {"function": "line_total", "args": {"item": {"sku": "a", "unit_cents": 250, "qty": 3}}, "expect": 750},
+  {"function": "subtotal", "args": {"items": [{"sku": "a", "unit_cents": 250, "qty": 3}, {"sku": "b", "unit_cents": 99, "qty": 2}]}, "expect": 948},
+  {"function": "subtotal", "args": {"items": []}, "expect": 0},
+  {"function": "percent_of", "args": {"cents": 1002, "percent": 25}, "expect": 251},
+  {"function": "format_cents", "args": {"cents": 1205}, "expect": "$12.05"},
+  {"function": "format_cents", "args": {"cents": -50}, "expect": "-$0.50"},
+  {"function": "shipping_cents", "args": {"subtotal_cents": 4999}, "expect": 499},
+  {"function": "shipping_cents", "args": {"subtotal_cents": 5000}, "expect": 0},
+  {"function": "checkout_total", "args": {"items": [{"sku": "a", "unit_cents": 1000, "qty": 2}], "coupon": ""}, "expect": 2499},
+  {"function": "checkout_total", "args": {"items": [{"sku": "a", "unit_cents": 1002, "qty": 1}], "coupon": "SAVE25"}, "expect": 1250},
+  {"function": "checkout_total", "args": {"items": [{"sku": "a", "unit_cents": 5200, "qty": 1}], "coupon": "SAVE10"}, "expect": 5179},
+  {"function": "checkout_total", "args": {"items": [{"sku": "a", "unit_cents": 300, "qty": 1}], "coupon": "TAKE5"}, "expect": 499},
+  {"function": "checkout_total", "args": {"items": [{"sku": "a", "unit_cents": 5000, "qty": 1}], "coupon": "take5"}, "expect": 4999},
+  {"function": "checkout_total", "args": {"items": [{"sku": "a", "unit_cents": 1000, "qty": 1}], "coupon": " FreeShip "}, "expect": 1000},
+  {"function": "checkout_total", "args": {"items": [{"sku": "a", "unit_cents": 1015, "qty": 2}, {"sku": "b", "unit_cents": 5, "qty": 1}], "coupon": "SAVE10"}, "expect": 2330},
+  {"function": "checkout_total", "args": {"items": [{"sku": "a", "unit_cents": 1000, "qty": 1}], "coupon": "BOGUS"}, "expect": {"$error": true}},
+  {"function": "checkout_total", "args": {"items": [], "coupon": ""}, "expect": {"$error": true}},
+  {"function": "checkout_total", "args": {"items": [{"sku": "a", "unit_cents": 1000, "qty": 0}], "coupon": ""}, "expect": {"$error": true}},
+  {"function": "checkout_total", "args": {"items": [{"sku": "a", "unit_cents": -5, "qty": 1}], "coupon": "   "}, "expect": {"$error": true}},
+  {"function": "checkout_label", "args": {"items": [{"sku": "a", "unit_cents": 1002, "qty": 1}, {"sku": "b", "unit_cents": 1, "qty": 3}], "coupon": "SAVE25"}, "expect": "Total: $12.53"}
+]}

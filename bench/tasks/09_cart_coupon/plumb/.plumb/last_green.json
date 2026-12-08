@@ -1,0 +1,44 @@
+{
+  "tree_hash": "3354cc806062b157",
+  "items": {
+    "app.solution.Item": {
+      "body": "f6a5fc4217fde533"
+    },
+    "app.solution.format_cents": {
+      "body": "3aa4cf095bb50c65",
+      "tests": "fe120950f47f2084",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.free_shipping_from": {
+      "body": "d9791a725617a6bf"
+    },
+    "app.solution.line_total": {
+      "body": "daa1c60d5fc1edf6",
+      "tests": "c1b516d196b12e24",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.percent_of": {
+      "body": "438085482ec162ce",
+      "tests": "9c7f0b2fde88d64c",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.shipping_cents": {
+      "body": "5c608f5cf6bb7b03",
+      "tests": "eb3ef2324dbe1dab",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.shipping_fee": {
+      "body": "1b0cf90a83d76151"
+    },
+    "app.solution.subtotal": {
+      "body": "38365d51443604e6",
+      "tests": "def5b161a509ee2f",
+      "effects": [],
+      "overrides": []
+    }
+  }
+}

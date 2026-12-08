@@ -1,0 +1,22 @@
+{"cases": [
+  {"function": "parse_duration", "args": {"text": "1h30m"}, "expect": 5400},
+  {"function": "parse_duration", "args": {"text": "45s"}, "expect": 45},
+  {"function": "parse_duration", "args": {"text": "2h5s"}, "expect": 7205},
+  {"function": "parse_duration", "args": {"text": "90m"}, "expect": 5400},
+  {"function": "parse_duration", "args": {"text": "  10m  "}, "expect": 600},
+  {"function": "parse_duration", "args": {"text": "0s"}, "expect": 0},
+  {"function": "parse_duration", "args": {"text": "1h0m007s"}, "expect": 3607},
+  {"function": "parse_duration", "args": {"text": ""}, "expect": {"$error": true}},
+  {"function": "parse_duration", "args": {"text": "10"}, "expect": {"$error": true}},
+  {"function": "parse_duration", "args": {"text": "h"}, "expect": {"$error": true}},
+  {"function": "parse_duration", "args": {"text": "1m2h"}, "expect": {"$error": true}},
+  {"function": "parse_duration", "args": {"text": "1m1m"}, "expect": {"$error": true}},
+  {"function": "parse_duration", "args": {"text": "1h 30m"}, "expect": {"$error": true}},
+  {"function": "parse_duration", "args": {"text": "1H"}, "expect": {"$error": true}},
+  {"function": "parse_duration", "args": {"text": "-5s"}, "expect": {"$error": true}},
+  {"function": "format_duration", "args": {"seconds": 0}, "expect": "0s"},
+  {"function": "format_duration", "args": {"seconds": 5400}, "expect": "1h30m"},
+  {"function": "format_duration", "args": {"seconds": 86399}, "expect": "23h59m59s"},
+  {"function": "format_duration", "args": {"seconds": 90000}, "expect": "25h"},
+  {"function": "format_duration", "args": {"seconds": -1}, "expect": {"$error": true}}
+]}

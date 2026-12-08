@@ -1,0 +1,12 @@
+module app.solution
+
+pub type WordCount:
+    word: Text
+    count: Int
+
+pub fn top_words(text: Text, n: Int) -> List[WordCount]:
+    why "the n most frequent words, by count descending then word ascending"
+    example top_words(text: "the cat and the hat", n: 2) == [WordCount(word: "the", count: 2), WordCount(word: "and", count: 1)]
+    example top_words(text: "", n: 3) == []
+    example top_words(text: "Hello, hello! HELLO?", n: 5) == [WordCount(word: "hello", count: 3)]
+    todo

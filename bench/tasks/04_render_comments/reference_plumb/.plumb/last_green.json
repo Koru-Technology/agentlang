@@ -1,0 +1,20 @@
+{
+  "tree_hash": "361460557f7b228d",
+  "items": {
+    "app.solution.Comment": {
+      "body": "1ad3afc49bd56fa1"
+    },
+    "app.solution.likes_label": {
+      "body": "cd1fd5584370256d",
+      "tests": "cbf29ce484222325",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.render_comments": {
+      "body": "1c649e3fe8d803b2",
+      "tests": "16441d5b30408dea",
+      "effects": [],
+      "overrides": []
+    }
+  }
+}

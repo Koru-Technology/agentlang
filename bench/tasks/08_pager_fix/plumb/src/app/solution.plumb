@@ -1,0 +1,51 @@
+module app.solution
+
+pub fn page_count(total_items: Int, page_size: Int) -> Result[Int, Text]:
+    why "number of pages needed for total_items items, page_size per page"
+    example page_count(total_items: 30, page_size: 10) == ok(3)
+    example page_count(total_items: 0, page_size: 10) == ok(0)
+    example page_count(total_items: 5, page_size: 0).is_err() == true
+    example page_count(total_items: -1, page_size: 5).is_err() == true
+    if page_size < 1:
+        return err("page_size must be at least 1")
+    if total_items < 0:
+        return err("total_items must not be negative")
+    return ok(total_items // page_size)
+
+pub fn get_page(items: List[Text], page_size: Int, page: Int) -> Result[List[Text], Text]:
+    why "items shown on the given 1-based page; page 1 of an empty list is valid and empty"
+    example get_page(items: ["a", "b", "c", "d", "e", "f", "g"], page_size: 3, page: 1) == ok(["a", "b", "c"])
+    example get_page(items: [], page_size: 5, page: 1) == ok([])
+    example get_page(items: ["a", "b", "c"], page_size: 3, page: 0).is_err() == true
+    total = page_count(total_items: items.len(), page_size: page_size)?
+    if page < 1 or page > total.max(1):
+        return err("page out of range")
+    start = (page - 1) * page_size
+    return ok(items.slice(from: start, to: start + page_size))
+
+pub fn page_label(page: Int, total_pages: Int) -> Text:
+    why "Page P of T, or No pages when there are none"
+    example page_label(page: 2, total_pages: 3) == "Page 2 of 3"
+    example page_label(page: 1, total_pages: 0) == "No pages"
+    if total_pages == 0:
+        return "No pages"
+    return "Page " ++ page.to_text() ++ " of " ++ total_pages.to_text()
+
+pub fn page_numbers(current: Int, total_pages: Int, window: Int) -> List[Int]:
+    why "page numbers for a navigation bar: current +/- window, clipped to 1..total_pages"
+    example page_numbers(current: 1, total_pages: 10, window: 2) == [1, 2, 3]
+    first = 1.max(current - window)
+    last = total_pages.min(current + window)
+    return std.list.range(from: first, to: last + 1)
+
+pub fn nav_summary(items: List[Text], page_size: Int, page: Int) -> Result[Text, Text]:
+    why "Showing F-L of N for the given page, Showing 0 of 0 when empty"
+    example nav_summary(items: ["a", "b", "c", "d", "e", "f", "g"], page_size: 3, page: 2) == ok("Showing 4-6 of 7")
+    example nav_summary(items: [], page_size: 3, page: 1) == ok("Showing 0 of 0")
+    shown = get_page(items: items, page_size: page_size, page: page)?
+    total = items.len().to_text()
+    if shown.is_empty():
+        return ok("Showing 0 of " ++ total)
+    first = (page - 1) * page_size + 1
+    last = first + shown.len() - 1
+    return ok("Showing " ++ first.to_text() ++ "-" ++ last.to_text() ++ " of " ++ total)

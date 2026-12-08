@@ -1,0 +1,9 @@
+{
+  "id": "M1_refunded",
+  "title": "Add an order status across modules",
+  "kind": "enum ripple",
+  "difficulty": "medium",
+  "pain_points": [],
+  "base": "multi",
+  "package": "shop"
+}

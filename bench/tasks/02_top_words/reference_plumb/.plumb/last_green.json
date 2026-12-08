@@ -1,0 +1,26 @@
+{
+  "tree_hash": "ebc04ef852d5104d",
+  "items": {
+    "app.solution.WordCount": {
+      "body": "d11a1d9cd56d3bd2"
+    },
+    "app.solution.letter_or_space": {
+      "body": "c15aaed84b395f91",
+      "tests": "cbf29ce484222325",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.top_words": {
+      "body": "f8ef0b7737690c84",
+      "tests": "8e9f01c669a3567e",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.words": {
+      "body": "1db1e00d7639304f",
+      "tests": "cbf29ce484222325",
+      "effects": [],
+      "overrides": []
+    }
+  }
+}

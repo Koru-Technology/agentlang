@@ -1,0 +1,13 @@
+[project]
+name = "geo"
+plumb = "0.1"
+
+[grants]
+main = ["log"]
+
+[glossary]
+customer = "a paying account; never 'user' or 'client'"
+
+[[decisions]]
+date = "2026-11-30"
+text = "money is Int cents, never Float"

@@ -1,0 +1,13 @@
+{
+  "id": "06_score_lookup",
+  "title": "Look up player scores (optional results)",
+  "pain_points": ["P9", "P13"],
+  "kind": "greenfield",
+  "difficulty": "easy",
+  "functions": [
+    {"name": "latest_score", "params": [{"name": "entries", "type": "List[Entry]"}, {"name": "name", "type": "Text"}], "returns": "Int", "returns_kind": "option"},
+    {"name": "average_score", "params": [{"name": "entries", "type": "List[Entry]"}, {"name": "name", "type": "Text"}], "returns": "Float", "returns_kind": "option"},
+    {"name": "score_report", "params": [{"name": "entries", "type": "List[Entry]"}, {"name": "names", "type": "List[Text]"}], "returns": "List[Text]", "returns_kind": "plain"}
+  ],
+  "records": {"Entry": {"name": "Text", "score": "Int"}}
+}

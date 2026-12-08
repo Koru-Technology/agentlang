@@ -1,0 +1,31 @@
+module app.solution
+
+pub fn split_bill(total_cents: Int, tip_percent: Int, people: List[Text]) -> Result[Map[Text, Int], Text]:
+    why "split a bill plus tip among people, in integer cents"
+    example split_bill(total_cents: 1000, tip_percent: 0, people: ["a", "b", "c"]) == ok({"a": 334, "b": 333, "c": 333})
+    example split_bill(total_cents: 1000, tip_percent: 15, people: ["a", "b"]) == ok({"a": 575, "b": 575})
+    example split_bill(total_cents: 1000, tip_percent: 10, people: []).is_err() == true
+    example split_bill(total_cents: -1, tip_percent: 10, people: ["a"]).is_err() == true
+    example split_bill(total_cents: 1, tip_percent: -10, people: ["a"]).is_err() == true
+    example split_bill(total_cents: 1, tip_percent: 10, people: ["a", "a"]).is_err() == true
+    example split_bill(total_cents: 1, tip_percent: 10, people: [""]).is_err() == true
+    if people.is_empty():
+        return err("no people")
+    if total_cents < 0 or tip_percent < 0:
+        return err("negative amount")
+    if people.contains(""):
+        return err("empty name")
+    if people.unique().len() != people.len():
+        return err("duplicate name")
+    tip = (total_cents * tip_percent + 50) // 100
+    amount = total_cents + tip
+    count = people.len()
+    base = amount // count
+    extra = amount % count
+    shares: Map[Text, Int] = {}
+    for entry in people.enumerate():
+        share = base
+        if entry.index < extra:
+            share = base + 1
+        shares.insert(key: entry.value, value: share)
+    return ok(shares)

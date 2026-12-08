@@ -1,0 +1,6 @@
+[project]
+name = "parse_duration"
+plumb = "0.1"
+
+[grants]
+main = []

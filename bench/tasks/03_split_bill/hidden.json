@@ -1,0 +1,19 @@
+{"cases": [
+  {"function": "split_bill", "args": {"total_cents": 1000, "tip_percent": 0, "people": ["a", "b"]}, "expect": {"a": 500, "b": 500}},
+  {"function": "split_bill", "args": {"total_cents": 1000, "tip_percent": 0, "people": ["a", "b", "c"]}, "expect": {"a": 334, "b": 333, "c": 333}},
+  {"function": "split_bill", "args": {"total_cents": 1000, "tip_percent": 15, "people": ["a", "b"]}, "expect": {"a": 575, "b": 575}},
+  {"function": "split_bill", "args": {"total_cents": 1001, "tip_percent": 15, "people": ["x", "y", "z"]}, "expect": {"x": 384, "y": 384, "z": 383}},
+  {"function": "split_bill", "args": {"total_cents": 30, "tip_percent": 15, "people": ["a"]}, "expect": {"a": 35}},
+  {"function": "split_bill", "args": {"total_cents": 50, "tip_percent": 25, "people": ["a"]}, "expect": {"a": 63}},
+  {"function": "split_bill", "args": {"total_cents": 0, "tip_percent": 20, "people": ["a", "b"]}, "expect": {"a": 0, "b": 0}},
+  {"function": "split_bill", "args": {"total_cents": 1000, "tip_percent": 10, "people": []}, "expect": {"$error": true}},
+  {"function": "split_bill", "args": {"total_cents": -5, "tip_percent": 10, "people": ["a"]}, "expect": {"$error": true}},
+  {"function": "split_bill", "args": {"total_cents": 100, "tip_percent": -1, "people": ["a"]}, "expect": {"$error": true}},
+  {"function": "split_bill", "args": {"total_cents": 100, "tip_percent": 10, "people": ["a", "a"]}, "expect": {"$error": true}},
+  {"function": "split_bill", "args": {"total_cents": 100, "tip_percent": 10, "people": ["a", ""]}, "expect": {"$error": true}},
+  {"function": "split_bill", "args": {"total_cents": 5, "tip_percent": 0, "people": ["a", "b", "c", "d", "e", "f", "g"]}, "expect": {"a": 1, "b": 1, "c": 1, "d": 1, "e": 1, "f": 0, "g": 0}},
+  {"function": "split_bill", "args": {"total_cents": 2551, "tip_percent": 18, "people": ["carol", "alice", "bob"]}, "expect": {"carol": 1004, "alice": 1003, "bob": 1003}},
+  {"function": "split_bill", "args": {"total_cents": 1999, "tip_percent": 12, "people": ["p", "q"]}, "expect": {"p": 1120, "q": 1119}},
+  {"function": "split_bill", "args": {"total_cents": 4210, "tip_percent": 20, "people": ["zed", "amy", "kim", "bo"]}, "expect": {"zed": 1263, "amy": 1263, "kim": 1263, "bo": 1263}},
+  {"function": "split_bill", "args": {"total_cents": 333, "tip_percent": 50, "people": ["b", "a"]}, "expect": {"b": 250, "a": 250}}
+]}

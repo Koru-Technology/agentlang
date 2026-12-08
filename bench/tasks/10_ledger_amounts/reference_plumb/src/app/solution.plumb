@@ -1,0 +1,93 @@
+module app.solution
+
+pub type Entry:
+    date: Text
+    account: Text
+    cents: Int
+
+pub fn parse_amount(text: Text) -> Result[Int, Text]:
+    why "convert a decimal amount like -12.34 to integer cents"
+    example parse_amount("12.34") == ok(1234)
+    example parse_amount(" 7 ") == ok(700)
+    example parse_amount("-5") == ok(-500)
+    example parse_amount("").is_err() == true
+    example parse_amount("abc").is_err() == true
+    example parse_amount("1.234").is_err() == true
+    example parse_amount("-12.34") == ok(-1234)
+    example parse_amount("3.5") == ok(350)
+    example parse_amount("-0.75") == ok(-75)
+    example parse_amount("1.").is_err() == true
+    example parse_amount(".5").is_err() == true
+    s = text.trim()
+    if s == "":
+        return err("empty amount")
+    negative = s.starts_with("-")
+    unsigned = s
+    if negative:
+        unsigned = s.slice(from: 1, to: s.len())
+    cents = unsigned_cents(unsigned)?
+    if negative:
+        return ok(0 - cents)
+    return ok(cents)
+
+fn unsigned_cents(text: Text) -> Result[Int, Text]:
+    why "cents of digits with an optional point and one or two decimals"
+    whole = text
+    frac = "00"
+    match text.find("."):
+        case some(dot):
+            whole = text.slice(from: 0, to: dot)
+            frac = text.slice(from: dot + 1, to: text.len())
+        case none:
+            frac = "00"
+    if not whole.is_digit() or not frac.is_digit() or frac.len() > 2:
+        return err("invalid amount: " ++ text)
+    units = whole.parse_int().unwrap_or(0)
+    hundredths = frac.pad_right(width: 2, fill: "0").parse_int().unwrap_or(0)
+    return ok(units * 100 + hundredths)
+
+pub fn format_amount(cents: Int) -> Text:
+    why "format cents as a decimal amount: -1234 is -12.34, 5 is 0.05"
+    example format_amount(-1234) == "-12.34"
+    example format_amount(5) == "0.05"
+    sign = ""
+    if cents < 0:
+        sign = "-"
+    amount = cents.abs()
+    rest = amount % 100
+    return sign ++ (amount // 100).to_text() ++ "." ++ rest.to_text().pad_left(width: 2, fill: "0")
+
+pub fn parse_entry(line: Text) -> Result[Entry, Text]:
+    why "parse a DATE,ACCOUNT,AMOUNT ledger line"
+    example parse_entry(" 2024-01-05 , rent , 1200.00 ") == ok(Entry(date: "2024-01-05", account: "rent", cents: 120000))
+    example parse_entry("2024-01-02,food").is_err() == true
+    example parse_entry("2024-01-02, ,5").is_err() == true
+    fields = line.split(",").map(fn(f): f.trim())
+    if fields.len() != 3:
+        return err("expected 3 fields: " ++ line)
+    date = fields.get(0).unwrap_or("")
+    account = fields.get(1).unwrap_or("")
+    amount = fields.get(2).unwrap_or("")
+    if account == "":
+        return err("missing account: " ++ line)
+    cents = parse_amount(amount)?
+    return ok(Entry(date: date, account: account, cents: cents))
+
+pub fn balances(lines: List[Text]) -> Result[Map[Text, Int], Text]:
+    why "sum of amounts per account, skipping blank lines and # comments"
+    example balances(["2024-01-01,cash,10", "# comment", "", "2024-01-02,cash,2.25"]) == ok({"cash": 1225})
+    example balances(["2024-01-01,cash,1.2.3"]).is_err() == true
+    totals: Map[Text, Int] = {}
+    for line in lines:
+        stripped = line.trim()
+        if stripped != "" and not stripped.starts_with("#"):
+            entry = parse_entry(line)?
+            before = totals.get_or(key: entry.account, default: 0)
+            totals.insert(key: entry.account, value: before + entry.cents)
+    return ok(totals)
+
+pub fn balance_report(lines: List[Text]) -> Result[List[Text], Text]:
+    why "ACCOUNT: AMOUNT lines sorted by account name"
+    example balance_report(["d,zeta,1", "d,alpha,-0.5", "d,alpha,0.25"]) == ok(["alpha: -0.25", "zeta: 1.00"])
+    totals = balances(lines)?
+    return ok(totals.entries().map(fn(e): e.key ++ ": " ++ format_amount(e.value)))

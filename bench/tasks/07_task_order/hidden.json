@@ -1,0 +1,22 @@
+{"cases": [
+  {"function": "order_tasks", "args": {"deps": {}}, "expect": []},
+  {"function": "order_tasks", "args": {"deps": {"a": []}}, "expect": ["a"]},
+  {"function": "order_tasks", "args": {"deps": {"b": ["a"], "a": []}}, "expect": ["a", "b"]},
+  {"function": "order_tasks", "args": {"deps": {"c": [], "b": [], "a": []}}, "expect": ["a", "b", "c"]},
+  {"function": "order_tasks", "args": {"deps": {"deploy": ["build", "test"], "test": ["build"], "build": [], "docs": []}}, "expect": ["build", "docs", "test", "deploy"]},
+  {"function": "order_tasks", "args": {"deps": {"a": ["b"], "b": ["a"]}}, "expect": {"$error": true}},
+  {"function": "order_tasks", "args": {"deps": {"a": ["a"]}}, "expect": {"$error": true}},
+  {"function": "order_tasks", "args": {"deps": {"a": ["x"]}}, "expect": {"$error": true}},
+  {"function": "order_tasks", "args": {"deps": {"a": ["b", "b"], "b": []}}, "expect": ["b", "a"]},
+  {"function": "order_tasks", "args": {"deps": {"z": [], "y": ["z"], "a": ["y"]}}, "expect": ["z", "y", "a"]},
+  {"function": "order_tasks", "args": {"deps": {"B": [], "a": [], "C": ["a"]}}, "expect": ["B", "a", "C"]},
+  {"function": "order_tasks", "args": {"deps": {"a": [], "b": ["c"], "c": ["d"], "d": ["b"]}}, "expect": {"$error": true}},
+  {"function": "order_tasks", "args": {"deps": {"e": [], "d": ["e"], "c": [], "b": ["c", "d"], "a": ["b"]}}, "expect": ["c", "e", "d", "b", "a"]},
+  {"function": "order_tasks", "args": {"deps": {"m": ["k"], "k": [], "x": ["k"], "b": ["x", "m"]}}, "expect": ["k", "m", "x", "b"]},
+  {"function": "blocked_by", "args": {"deps": {"deploy": ["build", "test"], "test": ["build"], "build": [], "docs": []}, "task": "build"}, "expect": ["deploy", "test"]},
+  {"function": "blocked_by", "args": {"deps": {"deploy": ["build", "test"], "test": ["build"], "build": [], "docs": []}, "task": "docs"}, "expect": []},
+  {"function": "blocked_by", "args": {"deps": {"deploy": ["build", "test"], "test": ["build"], "build": [], "docs": []}, "task": "nope"}, "expect": {"$error": true}},
+  {"function": "blocked_by", "args": {"deps": {"a": ["b"], "b": ["c"], "c": []}, "task": "c"}, "expect": ["a", "b"]},
+  {"function": "blocked_by", "args": {"deps": {"a": ["b"], "b": ["a"], "c": []}, "task": "a"}, "expect": ["b"]},
+  {"function": "blocked_by", "args": {"deps": {"x": ["w", "w"], "y": ["x"], "z": ["x", "y"], "w": []}, "task": "w"}, "expect": ["x", "y", "z"]}
+]}

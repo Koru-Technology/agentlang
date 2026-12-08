@@ -1,0 +1,15 @@
+module app.geo
+
+pub enum Shape:
+    circle(radius: Float)
+    rect(width: Float, height: Float)
+
+pub fn area(shape: Shape) -> Float:
+    why "input to the layout cost estimate"
+    example area(rect(width: 2.0, height: 3.0)) == 6.0
+    example area(circle(0.0)) == 0.0
+    match shape:
+        case circle(r):
+            return std.float.pi * r * r
+        case rect(width: w, height: h):
+            return w * h

@@ -1,0 +1,9 @@
+{
+  "id": "M2_region_shipping",
+  "title": "Add a parameter and update every caller",
+  "kind": "signature change",
+  "difficulty": "medium",
+  "pain_points": [],
+  "base": "multi",
+  "package": "shop"
+}

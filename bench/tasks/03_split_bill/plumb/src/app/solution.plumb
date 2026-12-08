@@ -1,0 +1,8 @@
+module app.solution
+
+pub fn split_bill(total_cents: Int, tip_percent: Int, people: List[Text]) -> Result[Map[Text, Int], Text]:
+    why "split a bill plus tip among people, in integer cents"
+    example split_bill(total_cents: 1000, tip_percent: 0, people: ["a", "b", "c"]) == ok({"a": 334, "b": 333, "c": 333})
+    example split_bill(total_cents: 1000, tip_percent: 15, people: ["a", "b"]) == ok({"a": 575, "b": 575})
+    example split_bill(total_cents: 1000, tip_percent: 10, people: []).is_err() == true
+    todo

@@ -1,0 +1,11 @@
+{
+  "id": "04_render_comments",
+  "title": "Render a comment list as HTML",
+  "pain_points": ["P29", "P4", "P20"],
+  "kind": "greenfield",
+  "difficulty": "medium",
+  "functions": [
+    {"name": "render_comments", "params": [{"name": "comments", "type": "List[Comment]"}], "returns": "Text", "returns_kind": "plain"}
+  ],
+  "records": {"Comment": {"author": "Text", "body": "Text", "likes": "Int"}}
+}

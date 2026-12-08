@@ -1,0 +1,19 @@
+module shop.fx
+
+pub const widget: model.Product = model.Product(sku: "W1", name: "Widget", price_cents: 250, category: "parts", weight_grams: 200)
+
+pub const gadget: model.Product = model.Product(sku: "G1", name: "Gadget", price_cents: 1999, category: "tools", weight_grams: 1500)
+
+pub const products: List[model.Product] = [widget, gadget]
+
+pub const ann: model.Customer = model.Customer(id: "c1", name: "Ann", tier: model.Tier.standard, region: "US")
+
+pub const bob: model.Customer = model.Customer(id: "c2", name: "Bob", tier: model.Tier.gold, region: "EU")
+
+pub const o1: model.Order = model.Order(id: "o1", customer_id: "c1", lines: [model.Line(sku: "W1", qty: 2), model.Line(sku: "G1", qty: 1)], status: model.Status.paid, coupon: "")
+
+pub const draft_order: model.Order = model.Order(id: "o2", customer_id: "c2", lines: [model.Line(sku: "W1", qty: 1)], status: model.Status.draft, coupon: "")
+
+pub const empty_order: model.Order = model.Order(id: "o3", customer_id: "c1", lines: [], status: model.Status.paid, coupon: "")
+
+pub const unknown_order: model.Order = model.Order(id: "o4", customer_id: "c1", lines: [model.Line(sku: "zz", qty: 1)], status: model.Status.paid, coupon: "")

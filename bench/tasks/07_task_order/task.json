@@ -1,0 +1,12 @@
+{
+  "id": "07_task_order",
+  "title": "Order tasks by their dependencies",
+  "pain_points": ["P11", "P20", "P4"],
+  "kind": "greenfield",
+  "difficulty": "hard",
+  "functions": [
+    {"name": "order_tasks", "params": [{"name": "deps", "type": "Map[Text, List[Text]]"}], "returns": "List[Text]", "returns_kind": "result"},
+    {"name": "blocked_by", "params": [{"name": "deps", "type": "Map[Text, List[Text]]"}, {"name": "task", "type": "Text"}], "returns": "List[Text]", "returns_kind": "result"}
+  ],
+  "records": {}
+}

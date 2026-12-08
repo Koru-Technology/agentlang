@@ -1,0 +1,24 @@
+module shop.catalog
+
+pub fn find_product(products: List[model.Product], sku: Text) -> Option[model.Product]:
+    why "the product with this sku"
+    example find_product(products: [fx.widget], sku: "W1").is_some() == true
+    example find_product(products: [], sku: "W1") == none
+    for p in products:
+        if p.sku == sku:
+            return some(p)
+    return none
+
+pub fn in_category(products: List[model.Product], category: Text) -> List[model.Product]:
+    why "products of a category, by name"
+    example in_category(products: [], category: "parts") == []
+    return products.filter(fn(p): p.category == category).sort_by(fn(p): p.name)
+
+pub fn search(products: List[model.Product], query: Text) -> List[model.Product]:
+    why "products whose name contains the query, ignoring case and surrounding spaces, by sku"
+    example search(products: [fx.widget], query: " GET ").len() == 1
+    example search(products: [fx.widget], query: " ") == []
+    q = query.trim().lower()
+    if q == "":
+        return []
+    return products.filter(fn(p): p.name.lower().contains(q)).sort_by(fn(p): p.sku)

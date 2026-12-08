@@ -1,0 +1,27 @@
+module app.solution
+
+pub type Interval:
+    start: Int
+    end: Int
+
+pub fn merge_intervals(intervals: List[Interval]) -> List[Interval]:
+    why "merge overlapping or touching closed intervals, sorted by start"
+    example merge_intervals([]) == []
+    example merge_intervals([Interval(start: 1, end: 3), Interval(start: 2, end: 6), Interval(start: 8, end: 10), Interval(start: 15, end: 18)]) == [Interval(start: 1, end: 6), Interval(start: 8, end: 10), Interval(start: 15, end: 18)]
+    example merge_intervals([Interval(start: 1, end: 4), Interval(start: 4, end: 5)]) == [Interval(start: 1, end: 5)]
+    example merge_intervals([Interval(start: 1, end: 2), Interval(start: 3, end: 4)]) == [Interval(start: 1, end: 2), Interval(start: 3, end: 4)]
+    example merge_intervals([Interval(start: 5, end: 9), Interval(start: 1, end: 10), Interval(start: 2, end: 3)]) == [Interval(start: 1, end: 10)]
+    ordered = intervals.sort_by(fn(iv): iv.start)
+    merged: List[Interval] = []
+    for iv in ordered:
+        match merged.last():
+            case some(prev):
+                if iv.start <= prev.end:
+                    joined = Interval(start: prev.start, end: prev.end.max(iv.end))
+                    kept = merged.slice(from: 0, to: merged.len() - 1)
+                    merged = kept ++ [joined]
+                else:
+                    merged = merged ++ [iv]
+            case none:
+                merged = merged ++ [iv]
+    return merged

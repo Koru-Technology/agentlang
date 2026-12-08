@@ -1,0 +1,9 @@
+{
+  "id": "M3_summary_tax",
+  "title": "Find and fix a bug in a multi-module project",
+  "kind": "bugfix",
+  "difficulty": "easy",
+  "pain_points": [],
+  "base": "multi",
+  "package": "shop"
+}

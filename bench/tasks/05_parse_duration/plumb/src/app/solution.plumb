@@ -1,0 +1,13 @@
+module app.solution
+
+pub fn parse_duration(text: Text) -> Result[Int, Text]:
+    why "parse a duration like 1h30m into whole seconds"
+    example parse_duration("1h30m") == ok(5400)
+    example parse_duration("45s") == ok(45)
+    example parse_duration("1h 30m").is_err() == true
+    todo
+
+pub fn format_duration(seconds: Int) -> Result[Text, Text]:
+    why "format whole seconds canonically, like 1h30m"
+    example format_duration(3601) == ok("1h1s")
+    todo

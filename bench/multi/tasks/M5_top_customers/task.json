@@ -1,0 +1,9 @@
+{
+  "id": "M5_top_customers",
+  "title": "New function that uses five modules",
+  "kind": "new report",
+  "difficulty": "hard",
+  "pain_points": [],
+  "base": "multi",
+  "package": "shop"
+}

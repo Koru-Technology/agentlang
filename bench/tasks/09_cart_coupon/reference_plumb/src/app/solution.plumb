@@ -1,0 +1,96 @@
+module app.solution
+
+pub type Item:
+    sku: Text
+    unit_cents: Int
+    qty: Int
+
+const free_shipping_from: Int = 5000
+
+const shipping_fee: Int = 499
+
+pub fn line_total(item: Item) -> Int:
+    why "price of one cart line: unit price times quantity"
+    example line_total(Item(sku: "a", unit_cents: 250, qty: 3)) == 750
+    return item.unit_cents * item.qty
+
+pub fn subtotal(items: List[Item]) -> Int:
+    why "sum of all line totals"
+    example subtotal([Item(sku: "a", unit_cents: 250, qty: 3), Item(sku: "b", unit_cents: 100, qty: 1)]) == 850
+    example subtotal([]) == 0
+    total = 0
+    for item in items:
+        total = total + line_total(item)
+    return total
+
+pub fn percent_of(cents: Int, percent: Int) -> Int:
+    why "percent of a non-negative amount, rounded to the nearest cent, halves up, in integer arithmetic"
+    example percent_of(cents: 1002, percent: 25) == 251
+    example percent_of(cents: 1000, percent: 10) == 100
+    return (cents * percent + 50) // 100
+
+pub fn format_cents(cents: Int) -> Text:
+    why "format cents as dollars: 1205 is $12.05, -50 is -$0.50"
+    example format_cents(1205) == "$12.05"
+    example format_cents(-50) == "-$0.50"
+    example format_cents(7) == "$0.07"
+    sign = ""
+    if cents < 0:
+        sign = "-"
+    amount = cents.abs()
+    dollars = amount // 100
+    rest = amount % 100
+    return sign ++ "$" ++ dollars.to_text() ++ "." ++ rest.to_text().pad_left(width: 2, fill: "0")
+
+pub fn shipping_cents(subtotal_cents: Int) -> Int:
+    why "flat shipping fee, waived for orders of free_shipping_from cents or more"
+    example shipping_cents(4999) == 499
+    example shipping_cents(5000) == 0
+    if subtotal_cents >= free_shipping_from:
+        return 0
+    return shipping_fee
+
+pub fn checkout_total(items: List[Item], coupon: Text) -> Result[Int, Text]:
+    why "amount to pay after applying a coupon and then shipping on the discounted amount"
+    example checkout_total(items: [Item(sku: "a", unit_cents: 1002, qty: 1)], coupon: "SAVE25") == ok(1250)
+    example checkout_total(items: [Item(sku: "a", unit_cents: 5200, qty: 1)], coupon: " save10 ") == ok(5179)
+    example checkout_total(items: [Item(sku: "a", unit_cents: 300, qty: 1)], coupon: "TAKE5") == ok(499)
+    example checkout_total(items: [Item(sku: "a", unit_cents: 1000, qty: 1)], coupon: "FreeShip") == ok(1000)
+    example checkout_total(items: [Item(sku: "a", unit_cents: 1000, qty: 2)], coupon: "  ") == ok(2499)
+    example checkout_total(items: [Item(sku: "a", unit_cents: 1000, qty: 1)], coupon: "BOGUS").is_err() == true
+    example checkout_total(items: [], coupon: "").is_err() == true
+    example checkout_total(items: [Item(sku: "a", unit_cents: 1000, qty: 0)], coupon: "").is_err() == true
+    if items.is_empty():
+        return err("empty cart")
+    if items.any(fn(item): item.qty < 1 or item.unit_cents < 0):
+        return err("invalid item")
+    code = coupon.trim().upper()
+    sub = subtotal(items)
+    discount = coupon_discount(code: code, sub: sub)?
+    discounted = sub - discount
+    shipping = shipping_cents(discounted)
+    if code == "FREESHIP":
+        shipping = 0
+    return ok(discounted + shipping)
+
+fn coupon_discount(code: Text, sub: Int) -> Result[Int, Text]:
+    why "discount in cents for a normalized coupon code"
+    match code:
+        case "":
+            return ok(0)
+        case "FREESHIP":
+            return ok(0)
+        case "SAVE10":
+            return ok(percent_of(cents: sub, percent: 10))
+        case "SAVE25":
+            return ok(percent_of(cents: sub, percent: 25))
+        case "TAKE5":
+            return ok(500.min(sub))
+        case _:
+            return err("unknown coupon: " ++ code)
+
+pub fn checkout_label(items: List[Item], coupon: Text) -> Result[Text, Text]:
+    why "Total: followed by the formatted checkout total"
+    example checkout_label(items: [Item(sku: "a", unit_cents: 6000, qty: 1)], coupon: "save10") == ok("Total: $54.00")
+    total = checkout_total(items: items, coupon: coupon)?
+    return ok("Total: " ++ format_cents(total))

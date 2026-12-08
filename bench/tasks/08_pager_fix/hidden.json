@@ -1,0 +1,22 @@
+{"cases": [
+  {"function": "page_count", "args": {"total_items": 25, "page_size": 10}, "expect": 3},
+  {"function": "page_count", "args": {"total_items": 20, "page_size": 10}, "expect": 2},
+  {"function": "page_count", "args": {"total_items": 0, "page_size": 10}, "expect": 0},
+  {"function": "page_count", "args": {"total_items": 1, "page_size": 10}, "expect": 1},
+  {"function": "page_count", "args": {"total_items": 5, "page_size": 0}, "expect": {"$error": true}},
+  {"function": "page_count", "args": {"total_items": -1, "page_size": 5}, "expect": {"$error": true}},
+  {"function": "get_page", "args": {"items": ["a", "b", "c", "d", "e", "f", "g"], "page_size": 3, "page": 3}, "expect": ["g"]},
+  {"function": "get_page", "args": {"items": ["a", "b", "c", "d", "e", "f", "g"], "page_size": 3, "page": 1}, "expect": ["a", "b", "c"]},
+  {"function": "get_page", "args": {"items": ["a", "b", "c", "d", "e", "f", "g"], "page_size": 3, "page": 4}, "expect": {"$error": true}},
+  {"function": "get_page", "args": {"items": ["a", "b", "c", "d", "e", "f", "g"], "page_size": 3, "page": 0}, "expect": {"$error": true}},
+  {"function": "get_page", "args": {"items": [], "page_size": 5, "page": 1}, "expect": []},
+  {"function": "get_page", "args": {"items": [], "page_size": 5, "page": 2}, "expect": {"$error": true}},
+  {"function": "page_label", "args": {"page": 2, "total_pages": 3}, "expect": "Page 2 of 3"},
+  {"function": "page_label", "args": {"page": 1, "total_pages": 0}, "expect": "No pages"},
+  {"function": "page_numbers", "args": {"current": 1, "total_pages": 10, "window": 2}, "expect": [1, 2, 3]},
+  {"function": "page_numbers", "args": {"current": 5, "total_pages": 6, "window": 2}, "expect": [3, 4, 5, 6]},
+  {"function": "page_numbers", "args": {"current": 1, "total_pages": 1, "window": 3}, "expect": [1]},
+  {"function": "nav_summary", "args": {"items": ["a", "b", "c", "d", "e", "f", "g"], "page_size": 3, "page": 3}, "expect": "Showing 7-7 of 7"},
+  {"function": "nav_summary", "args": {"items": ["a", "b", "c", "d", "e", "f", "g"], "page_size": 3, "page": 2}, "expect": "Showing 4-6 of 7"},
+  {"function": "nav_summary", "args": {"items": [], "page_size": 3, "page": 1}, "expect": "Showing 0 of 0"}
+]}

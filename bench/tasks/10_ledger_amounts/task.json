@@ -1,0 +1,15 @@
+{
+  "id": "10_ledger_amounts",
+  "title": "Fix: wrong balances from decimal amounts in ledger module",
+  "pain_points": ["P9", "P11", "P20", "P13"],
+  "kind": "edit",
+  "difficulty": "hard",
+  "functions": [
+    {"name": "parse_amount", "params": [{"name": "text", "type": "Text"}], "returns": "Int", "returns_kind": "result"},
+    {"name": "format_amount", "params": [{"name": "cents", "type": "Int"}], "returns": "Text", "returns_kind": "plain"},
+    {"name": "parse_entry", "params": [{"name": "line", "type": "Text"}], "returns": "Entry", "returns_kind": "result"},
+    {"name": "balances", "params": [{"name": "lines", "type": "List[Text]"}], "returns": "Map[Text, Int]", "returns_kind": "result"},
+    {"name": "balance_report", "params": [{"name": "lines", "type": "List[Text]"}], "returns": "List[Text]", "returns_kind": "result"}
+  ],
+  "records": {"Entry": {"date": "Text", "account": "Text", "cents": "Int"}}
+}

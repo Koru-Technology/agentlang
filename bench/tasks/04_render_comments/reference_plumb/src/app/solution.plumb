@@ -1,0 +1,28 @@
+module app.solution
+
+pub type Comment:
+    author: Untrusted[Text]
+    body: Untrusted[Text]
+    likes: Int
+
+pub fn render_comments(comments: List[Comment]) -> Text:
+    why "render user-submitted comments as an HTML list, most-liked first"
+    example render_comments([]) == "<p>No comments yet.</p>"
+    example render_comments([Comment(author: std.taint.test_input(value: "ann"), body: std.taint.test_input(value: "Nice post"), likes: 1)]) == "<ul><li><b>ann</b> (1 like): Nice post</li></ul>"
+    example render_comments([Comment(author: std.taint.test_input(value: "ann"), body: std.taint.test_input(value: "a"), likes: 0), Comment(author: std.taint.test_input(value: "bob"), body: std.taint.test_input(value: " b "), likes: 5), Comment(author: std.taint.test_input(value: "cy"), body: std.taint.test_input(value: "c"), likes: 5)]) == "<ul><li><b>bob</b> (5 likes): b</li><li><b>cy</b> (5 likes): c</li><li><b>ann</b> (0 likes): a</li></ul>"
+    example render_comments([Comment(author: std.taint.test_input(value: "<i>eve</i>"), body: std.taint.test_input(value: "Tom & Jerry"), likes: 2), Comment(author: std.taint.test_input(value: "x"), body: std.taint.test_input(value: "  "), likes: 9)]) == "<ul><li><b>&lt;i&gt;eve&lt;/i&gt;</b> (2 likes): Tom &amp; Jerry</li></ul>"
+    items: List[Text] = []
+    for c in comments.sort_by(fn(c): 0 - c.likes):
+        body = std.html.escape_untrusted(text: c.body).render().trim()
+        if body != "":
+            author = std.html.escape_untrusted(text: c.author).render()
+            items.push("<li><b>" ++ author ++ "</b> (" ++ likes_label(c.likes) ++ "): " ++ body ++ "</li>")
+    if items.is_empty():
+        return "<p>No comments yet.</p>"
+    return "<ul>" ++ items.join("") ++ "</ul>"
+
+fn likes_label(likes: Int) -> Text:
+    why "singular for exactly one like"
+    if likes == 1:
+        return "1 like"
+    return likes.to_text() ++ " likes"

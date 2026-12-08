@@ -1,0 +1,9 @@
+{
+  "id": "M4_bulk_discount",
+  "title": "New function in one module used by another",
+  "kind": "cross-module feature",
+  "difficulty": "medium",
+  "pain_points": [],
+  "base": "multi",
+  "package": "shop"
+}

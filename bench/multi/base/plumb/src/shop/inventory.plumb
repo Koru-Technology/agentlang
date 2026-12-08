@@ -1,0 +1,40 @@
+module shop.inventory
+
+pub fn available(stock: Map[Text, Int], sku: Text) -> Int:
+    why "units on hand, 0 for an unknown sku"
+    example available(stock: ["W1": 2], sku: "W1") == 2
+    example available(stock: ["W1": 2], sku: "zz") == 0
+    return stock.get_or(key: sku, default: 0)
+
+pub fn wanted(lines: List[model.Line]) -> Map[Text, Int]:
+    why "total quantity per sku over all lines"
+    example wanted([model.Line(sku: "W1", qty: 2), model.Line(sku: "W1", qty: 1)]) == ["W1": 3]
+    out: Map[Text, Int] = {}
+    for l in lines:
+        out.insert(key: l.sku, value: out.get_or(key: l.sku, default: 0) + l.qty)
+    return out
+
+pub fn shortages(stock: Map[Text, Int], lines: List[model.Line]) -> List[Text]:
+    why "skus (sorted) whose total wanted quantity exceeds the stock"
+    example shortages(stock: ["W1": 2], lines: [model.Line(sku: "W1", qty: 2), model.Line(sku: "W1", qty: 1), model.Line(sku: "G1", qty: 1)]) == ["G1", "W1"]
+    out: List[Text] = []
+    for entry in wanted(lines).entries():
+        sku = entry.key
+        qty = entry.value
+        if qty > available(stock: stock, sku: sku):
+            out.push(sku)
+    return out
+
+pub fn reserve(stock: Map[Text, Int], lines: List[model.Line]) -> Result[Map[Text, Int], Text]:
+    why "the stock after taking the lines out; an error when anything is short"
+    example reserve(stock: ["W1": 5], lines: [model.Line(sku: "W1", qty: 2)]) == ok(["W1": 3])
+    example reserve(stock: ["W1": 1], lines: [model.Line(sku: "W1", qty: 2)]).is_err() == true
+    short = shortages(stock: stock, lines: lines)
+    if not short.is_empty():
+        return err("not enough stock: " ++ short.join(", "))
+    out = stock
+    for entry in wanted(lines).entries():
+        sku = entry.key
+        qty = entry.value
+        out.insert(key: sku, value: out.get_or(key: sku, default: 0) - qty)
+    return ok(out)

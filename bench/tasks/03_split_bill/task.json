@@ -1,0 +1,11 @@
+{
+  "id": "03_split_bill",
+  "title": "Split a restaurant bill in integer cents",
+  "pain_points": ["P9", "P11", "P20"],
+  "kind": "greenfield",
+  "difficulty": "medium",
+  "functions": [
+    {"name": "split_bill", "params": [{"name": "total_cents", "type": "Int"}, {"name": "tip_percent", "type": "Int"}, {"name": "people", "type": "List[Text]"}], "returns": "Map[Text, Int]", "returns_kind": "result"}
+  ],
+  "records": {}
+}

@@ -1,0 +1,18 @@
+module shop.tax
+
+pub fn tax_rate_bp(region: Text) -> Int:
+    why "tax rate in basis points: US 700, EU 2000, UK 1750, anywhere else 0"
+    example tax_rate_bp("EU") == 2000
+    example tax_rate_bp("NZ") == 0
+    if region == "US":
+        return 700
+    if region == "EU":
+        return 2000
+    if region == "UK":
+        return 1750
+    return 0
+
+pub fn tax_cents(amount: Int, region: Text) -> Int:
+    why "tax on an amount"
+    example tax_cents(amount: 1000, region: "UK") == 175
+    return money.basis_points_of(cents: amount, bp: tax_rate_bp(region))

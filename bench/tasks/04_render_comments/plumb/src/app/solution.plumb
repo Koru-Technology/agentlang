@@ -1,0 +1,13 @@
+module app.solution
+
+pub type Comment:
+    author: Untrusted[Text]
+    body: Untrusted[Text]
+    likes: Int
+
+pub fn render_comments(comments: List[Comment]) -> Text:
+    why "render user-submitted comments as an HTML list, most-liked first"
+    example render_comments([]) == "<p>No comments yet.</p>"
+    example render_comments([Comment(author: std.taint.test_input(value: "ann"), body: std.taint.test_input(value: "Nice post"), likes: 1)]) == "<ul><li><b>ann</b> (1 like): Nice post</li></ul>"
+    example render_comments([Comment(author: std.taint.test_input(value: "ann"), body: std.taint.test_input(value: "a"), likes: 0), Comment(author: std.taint.test_input(value: "bob"), body: std.taint.test_input(value: " b "), likes: 5), Comment(author: std.taint.test_input(value: "cy"), body: std.taint.test_input(value: "c"), likes: 5)]) == "<ul><li><b>bob</b> (5 likes): b</li><li><b>cy</b> (5 likes): c</li><li><b>ann</b> (0 likes): a</li></ul>"
+    todo

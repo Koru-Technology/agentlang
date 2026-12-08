@@ -1,0 +1,29 @@
+{
+  "tree_hash": "8461fb7d25cdae20",
+  "items": {
+    "app.solution.component": {
+      "body": "1f0f641a379e5ca8",
+      "tests": "cbf29ce484222325",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.format_duration": {
+      "body": "1a17b4cf856b7251",
+      "tests": "baa3f269b79f5f8f",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.parse_duration": {
+      "body": "0a149c609551253b",
+      "tests": "b6f6d310f05e5f6c",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.part": {
+      "body": "c4d1f6df4cf7ab3c",
+      "tests": "cbf29ce484222325",
+      "effects": [],
+      "overrides": []
+    }
+  }
+}

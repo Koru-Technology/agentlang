@@ -1,0 +1,12 @@
+{
+  "id": "05_parse_duration",
+  "title": "Parse and format durations like 1h30m",
+  "pain_points": ["P11", "P20", "P10"],
+  "kind": "greenfield",
+  "difficulty": "medium",
+  "functions": [
+    {"name": "parse_duration", "params": [{"name": "text", "type": "Text"}], "returns": "Int", "returns_kind": "result"},
+    {"name": "format_duration", "params": [{"name": "seconds", "type": "Int"}], "returns": "Text", "returns_kind": "result"}
+  ],
+  "records": {}
+}

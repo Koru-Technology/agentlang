@@ -1,0 +1,79 @@
+module shop.orders
+
+pub fn totals(products: List[model.Product], customer: model.Customer, order: model.Order) -> Result[model.Totals, Text]:
+    why "subtotal, discount, tax (on the discounted amount), shipping and total of an order; an error for an order without lines, an order of another customer, an unknown sku, a bad quantity or an unknown coupon"
+    example totals(products: fx.products, customer: fx.ann, order: fx.o1) == ok(model.Totals(subtotal: 2499, discount: 0, tax: 175, shipping: 700, total: 3374))
+    example totals(products: fx.products, customer: fx.ann, order: fx.empty_order).is_err() == true
+    example totals(products: fx.products, customer: fx.bob, order: fx.o1).is_err() == true
+    if order.lines.is_empty():
+        return err("order has no lines")
+    if order.customer_id != customer.id:
+        return err("order belongs to another customer")
+    subtotal = pricing.lines_subtotal(products: products, lines: order.lines)?
+    discount = pricing.discount_cents(subtotal: subtotal, tier: customer.tier, coupon: order.coupon)? + pricing.bulk_discount_cents(products: products, lines: order.lines)?
+    net = subtotal - discount
+    tax = shop.tax.tax_cents(amount: net, region: customer.region)
+    weight = shipping.order_weight(products: products, lines: order.lines)?
+    ship = shipping.shipping_cents(weight_grams: weight, subtotal_cents: net)
+    return ok(model.Totals(subtotal: subtotal, discount: discount, tax: tax, shipping: ship, total: net + tax + ship))
+
+pub fn next_statuses(status: model.Status) -> List[model.Status]:
+    why "statuses an order can move to from this one"
+    example next_statuses(model.Status.paid) == [model.Status.shipped, model.Status.cancelled]
+    example next_statuses(model.Status.delivered) == []
+    match status:
+        case model.Status.draft:
+            return [model.Status.placed, model.Status.cancelled]
+        case model.Status.placed:
+            return [model.Status.paid, model.Status.cancelled]
+        case model.Status.paid:
+            return [model.Status.shipped, model.Status.cancelled]
+        case model.Status.shipped:
+            return [model.Status.delivered]
+        case model.Status.delivered:
+            return []
+        case model.Status.cancelled:
+            return []
+
+pub fn advance(order: model.Order, to: model.Status) -> Result[model.Order, Text]:
+    why "the order with its status changed; an error when the move is not allowed"
+    example advance(order: fx.empty_order, to: model.Status.shipped) == ok(model.Order(id: "o3", customer_id: "c1", lines: [], status: model.Status.shipped, coupon: ""))
+    example advance(order: fx.o1, to: model.Status.delivered).is_err() == true
+    if not next_statuses(order.status).contains(to):
+        return err("cannot move from " ++ status_label(order.status) ++ " to " ++ status_label(to))
+    return ok(model.Order(id: order.id, customer_id: order.customer_id, lines: order.lines, status: to, coupon: order.coupon))
+
+pub fn status_label(status: model.Status) -> Text:
+    why "the status as shown to customers"
+    example status_label(model.Status.shipped) == "Shipped"
+    match status:
+        case model.Status.draft:
+            return "Draft"
+        case model.Status.placed:
+            return "Placed"
+        case model.Status.paid:
+            return "Paid"
+        case model.Status.shipped:
+            return "Shipped"
+        case model.Status.delivered:
+            return "Delivered"
+        case model.Status.cancelled:
+            return "Cancelled"
+
+pub fn is_open(status: model.Status) -> Bool:
+    why "an order is open until it is delivered or cancelled"
+    example is_open(model.Status.paid) == true
+    example is_open(model.Status.cancelled) == false
+    match status:
+        case model.Status.delivered:
+            return false
+        case model.Status.cancelled:
+            return false
+        case model.Status.draft:
+            return true
+        case model.Status.placed:
+            return true
+        case model.Status.paid:
+            return true
+        case model.Status.shipped:
+            return true

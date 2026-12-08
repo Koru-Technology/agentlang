@@ -1,0 +1,80 @@
+module shop.report
+
+pub fn order_summary(products: List[model.Product], customer: model.Customer, order: model.Order) -> Result[Text, Text]:
+    why "the order as text, one line per order line and one per amount; errors like totals"
+    example order_summary(products: fx.products, customer: fx.ann, order: fx.o1) == ok("Order o1 for Ann (Paid)\n  2 x Widget @ $2.50 = $5.00\n  1 x Gadget @ $19.99 = $19.99\nSubtotal: $24.99\nTax: $1.75\nShipping: $7.00\nTotal: $33.74")
+    t = orders.totals(products: products, customer: customer, order: order)?
+    out = ["Order " ++ order.id ++ " for " ++ customer.name ++ " (" ++ orders.status_label(order.status) ++ ")"]
+    for l in order.lines:
+        match catalog.find_product(products: products, sku: l.sku):
+            case none:
+                return err("unknown sku: " ++ l.sku)
+            case some(p):
+                out.push("  " ++ l.qty.to_text() ++ " x " ++ p.name ++ " @ " ++ money.format_cents(p.price_cents) ++ " = " ++ money.format_cents(pricing.line_price(product: p, qty: l.qty)))
+    out.push("Subtotal: " ++ money.format_cents(t.subtotal))
+    if t.discount > 0:
+        out.push("Discount: -" ++ money.format_cents(t.discount))
+    out.push("Tax: " ++ money.format_cents(tax.tax_cents(amount: t.subtotal, region: customer.region)))
+    out.push("Shipping: " ++ money.format_cents(t.shipping))
+    out.push("Total: " ++ money.format_cents(t.total))
+    return ok(out.join("\n"))
+
+pub fn status_counts(orders: List[model.Order]) -> Map[Text, Int]:
+    why "number of orders per status label, every status present"
+    example status_counts([]).get_or(key: "Paid", default: -1) == 0
+    example status_counts([fx.o1, fx.draft_order]).get_or(key: "Paid", default: -1) == 1
+    out: Map[Text, Int] = {}
+    for s in model.all_statuses():
+        out.insert(key: shop.orders.status_label(status: s), value: 0)
+    for o in orders:
+        label = shop.orders.status_label(status: o.status)
+        out.insert(key: label, value: out.get_or(key: label, default: 0) + 1)
+    return out
+
+fn counts_as_revenue(status: model.Status) -> Bool:
+    why "paid, shipped and delivered orders are revenue"
+    match status:
+        case model.Status.paid:
+            return true
+        case model.Status.shipped:
+            return true
+        case model.Status.delivered:
+            return true
+        case model.Status.draft:
+            return false
+        case model.Status.placed:
+            return false
+        case model.Status.cancelled:
+            return false
+
+pub fn revenue_by_category(products: List[model.Product], orders: List[model.Order]) -> Map[Text, Int]:
+    why "cents sold per product category over paid, shipped and delivered orders (list prices, no discounts)"
+    example revenue_by_category(products: fx.products, orders: [fx.o1, fx.draft_order]) == ["parts": 500, "tools": 1999]
+    out: Map[Text, Int] = {}
+    for o in orders:
+        if not counts_as_revenue(o.status):
+            continue
+        for l in o.lines:
+            match catalog.find_product(products: products, sku: l.sku):
+                case none:
+                    pass
+                case some(p):
+                    out.insert(key: p.category, value: out.get_or(key: p.category, default: 0) + pricing.line_price(product: p, qty: l.qty))
+    return out
+
+pub fn open_order_ids(orders: List[model.Order]) -> List[Text]:
+    why "ids of the open orders, sorted"
+    example open_order_ids([fx.draft_order, fx.o1, fx.empty_order]) == ["o1", "o2", "o3"]
+    return orders.filter(fn(o): shop.orders.is_open(status: o.status)).map(fn(o): o.id).sort()
+
+pub fn shipping_by_order(products: List[model.Product], orders: List[model.Order]) -> Map[Text, Int]:
+    why "order id to shipping cost by weight alone (as if nothing were free), for orders whose skus are all known"
+    example shipping_by_order(products: fx.products, orders: [fx.o1, fx.unknown_order]) == ["o1": 700]
+    out: Map[Text, Int] = {}
+    for o in orders:
+        match shipping.order_weight(products: products, lines: o.lines):
+            case err(e):
+                pass
+            case ok(weight):
+                out.insert(key: o.id, value: shipping.shipping_cents(weight_grams: weight, subtotal_cents: 0))
+    return out

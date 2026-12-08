@@ -1,0 +1,15 @@
+{"cases": [
+  {"function": "render_comments", "args": {"comments": []}, "expect": "<p>No comments yet.</p>"},
+  {"function": "render_comments", "args": {"comments": [{"author": "ann", "body": "Nice post", "likes": 1}]}, "expect": "<ul><li><b>ann</b> (1 like): Nice post</li></ul>"},
+  {"function": "render_comments", "args": {"comments": [{"author": "ann", "body": "a", "likes": 0}, {"author": "bob", "body": "b", "likes": 5}, {"author": "cy", "body": "c", "likes": 5}]}, "expect": "<ul><li><b>bob</b> (5 likes): b</li><li><b>cy</b> (5 likes): c</li><li><b>ann</b> (0 likes): a</li></ul>"},
+  {"function": "render_comments", "args": {"comments": [{"author": "ann", "body": "   ", "likes": 3}, {"author": "bob", "body": " hi ", "likes": 0}]}, "expect": "<ul><li><b>bob</b> (0 likes): hi</li></ul>"},
+  {"function": "render_comments", "args": {"comments": [{"author": "ann", "body": "", "likes": 1}]}, "expect": "<p>No comments yet.</p>"},
+  {"function": "render_comments", "args": {"comments": [{"author": "mallory", "body": "<script>alert(1)</script>", "likes": 2}]}, "expect": "<ul><li><b>mallory</b> (2 likes): &lt;script&gt;alert(1)&lt;/script&gt;</li></ul>"},
+  {"function": "render_comments", "args": {"comments": [{"author": "<i>eve</i>", "body": "hi", "likes": 0}]}, "expect": "<ul><li><b>&lt;i&gt;eve&lt;/i&gt;</b> (0 likes): hi</li></ul>"},
+  {"function": "render_comments", "args": {"comments": [{"author": "tom", "body": "Tom & Jerry", "likes": 1}]}, "expect": "<ul><li><b>tom</b> (1 like): Tom &amp; Jerry</li></ul>"},
+  {"function": "render_comments", "args": {"comments": [{"author": "x", "body": "&lt;b&gt;", "likes": 1}]}, "expect": "<ul><li><b>x</b> (1 like): &amp;lt;b&amp;gt;</li></ul>"},
+  {"function": "render_comments", "args": {"comments": [{"author": "a", "body": "one", "likes": 2}, {"author": "b", "body": "two", "likes": 10}, {"author": "c", "body": "three", "likes": 2}, {"author": "d", "body": "four", "likes": 10}]}, "expect": "<ul><li><b>b</b> (10 likes): two</li><li><b>d</b> (10 likes): four</li><li><b>a</b> (2 likes): one</li><li><b>c</b> (2 likes): three</li></ul>"},
+  {"function": "render_comments", "args": {"comments": [{"author": "a", "body": "5 < 6 > 4", "likes": 1000}]}, "expect": "<ul><li><b>a</b> (1000 likes): 5 &lt; 6 &gt; 4</li></ul>"},
+  {"function": "render_comments", "args": {"comments": [{"author": "zed", "body": "\n first \t", "likes": 1}, {"author": "amy", "body": "second", "likes": 3}]}, "expect": "<ul><li><b>amy</b> (3 likes): second</li><li><b>zed</b> (1 like): first</li></ul>"},
+  {"function": "render_comments", "args": {"comments": [{"author": "hacker", "body": "<img src=x onerror=alert(1)>", "likes": 0}, {"author": "kim", "body": "ok", "likes": 0}]}, "expect": "<ul><li><b>hacker</b> (0 likes): &lt;img src=x onerror=alert(1)&gt;</li><li><b>kim</b> (0 likes): ok</li></ul>"}
+]}

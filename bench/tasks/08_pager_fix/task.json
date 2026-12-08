@@ -1,0 +1,15 @@
+{
+  "id": "08_pager_fix",
+  "title": "Fix: last partial page unreachable in pager module",
+  "pain_points": ["P9", "P10", "P13"],
+  "kind": "edit",
+  "difficulty": "easy",
+  "functions": [
+    {"name": "page_count", "params": [{"name": "total_items", "type": "Int"}, {"name": "page_size", "type": "Int"}], "returns": "Int", "returns_kind": "result"},
+    {"name": "get_page", "params": [{"name": "items", "type": "List[Text]"}, {"name": "page_size", "type": "Int"}, {"name": "page", "type": "Int"}], "returns": "List[Text]", "returns_kind": "result"},
+    {"name": "page_label", "params": [{"name": "page", "type": "Int"}, {"name": "total_pages", "type": "Int"}], "returns": "Text", "returns_kind": "plain"},
+    {"name": "page_numbers", "params": [{"name": "current", "type": "Int"}, {"name": "total_pages", "type": "Int"}, {"name": "window", "type": "Int"}], "returns": "List[Int]", "returns_kind": "plain"},
+    {"name": "nav_summary", "params": [{"name": "items", "type": "List[Text]"}, {"name": "page_size", "type": "Int"}, {"name": "page", "type": "Int"}], "returns": "Text", "returns_kind": "result"}
+  ],
+  "records": {}
+}

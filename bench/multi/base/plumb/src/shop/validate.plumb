@@ -1,0 +1,36 @@
+module shop.validate
+
+pub fn parse_line(text: Text) -> Result[model.Line, Text]:
+    why "W1 x 3 is sku W1, quantity 3: a sku, an x (either case) and a quantity, separated by spaces; an error when there are not exactly these three parts, or the quantity is not a whole number of at least 1 written in digits only"
+    example parse_line(" W1  X 3 ") == ok(model.Line(sku: "W1", qty: 3))
+    example parse_line("W1 x 0").is_err() == true
+    example parse_line("W1 3").is_err() == true
+    parts = text.split_whitespace()
+    if parts.len() != 3:
+        return err("expected SKU x QTY")
+    if parts.get(1).unwrap().lower() != "x":
+        return err("expected SKU x QTY")
+    digits = parts.get(2)
+    if digits.unwrap().chars().any(fn(c): not c.is_digit()):
+        return err("bad quantity")
+    qty = digits.unwrap().parse_int()?
+    if qty < 1:
+        return err("bad quantity")
+    return ok(model.Line(sku: parts.get(0).unwrap(), qty: qty))
+
+pub fn parse_lines(text: Text) -> Result[List[model.Line], Text]:
+    why "lines separated by newlines or semicolons, blank ones skipped; a repeated sku is merged into its first line"
+    example parse_lines("W1 x 1; G1 x 2\nW1 x 4") == ok([model.Line(sku: "W1", qty: 5), model.Line(sku: "G1", qty: 2)])
+    example parse_lines("") == ok([])
+    out: List[model.Line] = []
+    for raw in text.replace(from: ";", to: "\n").split("\n"):
+        if raw.trim() == "":
+            continue
+        l = parse_line(raw)?
+        at = out.map(fn(x): x.sku).index_of(l.sku)
+        match at:
+            case none:
+                out.push(l)
+            case some(i):
+                out.set_at(index: i, value: model.Line(sku: l.sku, qty: out.get(i).unwrap().qty + l.qty))
+    return ok(out)

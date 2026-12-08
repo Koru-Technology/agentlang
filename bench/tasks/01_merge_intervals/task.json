@@ -1,0 +1,11 @@
+{
+  "id": "01_merge_intervals",
+  "title": "Merge overlapping intervals",
+  "pain_points": ["P4", "P10", "P20"],
+  "kind": "greenfield",
+  "difficulty": "medium",
+  "functions": [
+    {"name": "merge_intervals", "params": [{"name": "intervals", "type": "List[Interval]"}], "returns": "List[Interval]", "returns_kind": "plain"}
+  ],
+  "records": {"Interval": {"start": "Int", "end": "Int"}}
+}

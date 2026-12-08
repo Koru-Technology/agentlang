@@ -1,0 +1,35 @@
+module shop.shipping
+
+const free_from_cents: Int = 10000
+
+const base_cents: Int = 500
+
+const step_grams: Int = 500
+
+const step_cents: Int = 100
+
+const included_grams: Int = 1000
+
+pub fn order_weight(products: List[model.Product], lines: List[model.Line]) -> Result[Int, Text]:
+    why "total weight in grams; an error for an unknown sku"
+    example order_weight(products: [fx.widget], lines: [model.Line(sku: "W1", qty: 2)]) == ok(400)
+    example order_weight(products: [], lines: [model.Line(sku: "W1", qty: 2)]).is_err() == true
+    total = 0
+    for l in lines:
+        match catalog.find_product(products: products, sku: l.sku):
+            case none:
+                return err("unknown sku: " ++ l.sku)
+            case some(p):
+                total = total + p.weight_grams * l.qty
+    return ok(total)
+
+pub fn shipping_cents(weight_grams: Int, subtotal_cents: Int) -> Int:
+    why "free from $100.00; otherwise $5.00 plus $1.00 for every started 500 g above the first 1000 g"
+    example shipping_cents(weight_grams: 1000, subtotal_cents: 500) == 500
+    example shipping_cents(weight_grams: 1001, subtotal_cents: 500) == 600
+    example shipping_cents(weight_grams: 5000, subtotal_cents: 10000) == 0
+    if subtotal_cents >= free_from_cents:
+        return 0
+    extra = (weight_grams - included_grams).max(0)
+    steps = (extra + step_grams - 1) // step_grams
+    return base_cents + steps * step_cents

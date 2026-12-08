@@ -1,0 +1,39 @@
+module app.solution
+
+pub type Entry:
+    name: Text
+    score: Int
+
+pub fn latest_score(entries: List[Entry], name: Text) -> Option[Int]:
+    why "score of the last entry for name, if any"
+    example latest_score(entries: [Entry(name: "a", score: 5), Entry(name: "b", score: 3), Entry(name: "a", score: 7)], name: "a") == some(7)
+    example latest_score(entries: [Entry(name: "a", score: 5), Entry(name: "b", score: 3), Entry(name: "a", score: 7)], name: "zz") == none
+    latest: Option[Int] = none
+    for entry in entries:
+        if entry.name == name:
+            latest = some(entry.score)
+    return latest
+
+pub fn average_score(entries: List[Entry], name: Text) -> Option[Float]:
+    why "mean of all scores for name, if any"
+    example average_score(entries: [Entry(name: "a", score: 5), Entry(name: "b", score: 3), Entry(name: "a", score: 7)], name: "a") == some(6.0)
+    example average_score(entries: [Entry(name: "a", score: -3), Entry(name: "a", score: 2)], name: "a") == some(-0.5)
+    example average_score(entries: [], name: "a") == none
+    mine = entries.filter(fn(e): e.name == name).map(fn(e): e.score)
+    if mine.is_empty():
+        return none
+    total = mine.sum_int().to_float()
+    return some(total / mine.len().to_float())
+
+pub fn score_report(entries: List[Entry], names: List[Text]) -> List[Text]:
+    why "one line per name with its latest score or no score"
+    example score_report(entries: [Entry(name: "a", score: 5), Entry(name: "b", score: 3), Entry(name: "a", score: 7)], names: ["b", "c"]) == ["b: 3", "c: no score"]
+    example score_report(entries: [Entry(name: "z", score: 0)], names: ["z", "z"]) == ["z: 0", "z: 0"]
+    lines: List[Text] = []
+    for name in names:
+        match latest_score(entries: entries, name: name):
+            case some(score):
+                lines.push(name ++ ": " ++ score.to_text())
+            case none:
+                lines.push(name ++ ": no score")
+    return lines

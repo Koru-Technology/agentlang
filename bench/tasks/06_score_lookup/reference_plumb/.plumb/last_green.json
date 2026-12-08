@@ -1,0 +1,26 @@
+{
+  "tree_hash": "3bd1edb6752e316e",
+  "items": {
+    "app.solution.Entry": {
+      "body": "104d46917dd922a5"
+    },
+    "app.solution.average_score": {
+      "body": "31fb233f5ec0a107",
+      "tests": "f2474a9a28cb52fe",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.latest_score": {
+      "body": "4ce3d7c89214c93a",
+      "tests": "0088ec9829553a71",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.score_report": {
+      "body": "c9e96d2faa98f483",
+      "tests": "7597d7ee585c74c6",
+      "effects": [],
+      "overrides": []
+    }
+  }
+}

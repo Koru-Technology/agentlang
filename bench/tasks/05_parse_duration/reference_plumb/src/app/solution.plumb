@@ -1,0 +1,68 @@
+module app.solution
+
+pub fn parse_duration(text: Text) -> Result[Int, Text]:
+    why "parse a duration like 1h30m into whole seconds"
+    example parse_duration("1h30m") == ok(5400)
+    example parse_duration("45s") == ok(45)
+    example parse_duration("1h 30m").is_err() == true
+    example parse_duration(" 1h0m007s ") == ok(3607)
+    example parse_duration("  ").is_err() == true
+    example parse_duration("10").is_err() == true
+    example parse_duration("h").is_err() == true
+    example parse_duration("1m2h").is_err() == true
+    example parse_duration("1m1m").is_err() == true
+    example parse_duration("1H").is_err() == true
+    example parse_duration("99999999999999999999h").is_err() == true
+    s = text.trim()
+    if s == "":
+        return err("empty duration")
+    units = {"h": 3600, "m": 60, "s": 1}
+    total = 0
+    digits = ""
+    last_unit = 3601
+    for ch in s.chars():
+        if ch.is_digit():
+            digits = digits ++ ch
+        else:
+            unit = units.get_or(key: ch, default: 0)
+            value = component(digits: digits, unit: unit, last_unit: last_unit)?
+            total = total + value
+            digits = ""
+            last_unit = unit
+    if digits != "":
+        return err("number without a unit")
+    return ok(total)
+
+fn component(digits: Text, unit: Int, last_unit: Int) -> Result[Int, Text]:
+    why "seconds of one component; unit is 0 for an unknown unit letter"
+    if unit == 0:
+        return err("unknown unit")
+    if digits == "":
+        return err("unit without a number")
+    if unit >= last_unit:
+        return err("unit repeated or out of order")
+    match digits.parse_int():
+        case ok(n):
+            return ok(n * unit)
+        case err(_):
+            return err("bad number")
+
+pub fn format_duration(seconds: Int) -> Result[Text, Text]:
+    why "format whole seconds canonically, like 1h30m"
+    example format_duration(3601) == ok("1h1s")
+    example format_duration(0) == ok("0s")
+    example format_duration(5400) == ok("1h30m")
+    example format_duration(-1).is_err() == true
+    if seconds < 0:
+        return err("negative duration")
+    if seconds == 0:
+        return ok("0s")
+    h = part(value: seconds // 3600, unit: "h")
+    m = part(value: (seconds % 3600) // 60, unit: "m")
+    s = part(value: seconds % 60, unit: "s")
+    return ok(h ++ m ++ s)
+
+fn part(value: Int, unit: Text) -> Text:
+    if value == 0:
+        return ""
+    return value.to_text() ++ unit

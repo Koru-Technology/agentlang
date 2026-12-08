@@ -1,0 +1,17 @@
+{"cases": [
+  {"function": "top_words", "args": {"text": "the cat and the hat", "n": 2}, "expect": [{"word": "the", "count": 2}, {"word": "and", "count": 1}]},
+  {"function": "top_words", "args": {"text": "", "n": 3}, "expect": []},
+  {"function": "top_words", "args": {"text": "Hello, hello! HELLO?", "n": 5}, "expect": [{"word": "hello", "count": 3}]},
+  {"function": "top_words", "args": {"text": "b a c b a", "n": 10}, "expect": [{"word": "a", "count": 2}, {"word": "b", "count": 2}, {"word": "c", "count": 1}]},
+  {"function": "top_words", "args": {"text": "one two", "n": 0}, "expect": []},
+  {"function": "top_words", "args": {"text": "one two", "n": -1}, "expect": []},
+  {"function": "top_words", "args": {"text": "don't stop", "n": 5}, "expect": [{"word": "don", "count": 1}, {"word": "stop", "count": 1}, {"word": "t", "count": 1}]},
+  {"function": "top_words", "args": {"text": "abc123def abc", "n": 2}, "expect": [{"word": "abc", "count": 2}, {"word": "def", "count": 1}]},
+  {"function": "top_words", "args": {"text": "   ...   ", "n": 3}, "expect": []},
+  {"function": "top_words", "args": {"text": "x-ray x ray", "n": 3}, "expect": [{"word": "ray", "count": 2}, {"word": "x", "count": 2}]},
+  {"function": "top_words", "args": {"text": "a\nb\tb", "n": 1}, "expect": [{"word": "b", "count": 2}]},
+  {"function": "top_words", "args": {"text": "Zeta zeta alpha Alpha beta", "n": 2}, "expect": [{"word": "alpha", "count": 2}, {"word": "zeta", "count": 2}]},
+  {"function": "top_words", "args": {"text": "end", "n": 1}, "expect": [{"word": "end", "count": 1}]},
+  {"function": "top_words", "args": {"text": "a a a b b c", "n": 3}, "expect": [{"word": "a", "count": 3}, {"word": "b", "count": 2}, {"word": "c", "count": 1}]},
+  {"function": "top_words", "args": {"text": "Apple apple banana", "n": 1}, "expect": [{"word": "apple", "count": 2}]}
+]}

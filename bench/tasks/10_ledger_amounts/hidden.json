@@ -1,0 +1,22 @@
+{"cases": [
+  {"function": "parse_amount", "args": {"text": "12.34"}, "expect": 1234},
+  {"function": "parse_amount", "args": {"text": "-12.34"}, "expect": -1234},
+  {"function": "parse_amount", "args": {"text": "3.5"}, "expect": 350},
+  {"function": "parse_amount", "args": {"text": "-0.75"}, "expect": -75},
+  {"function": "parse_amount", "args": {"text": "-0.05"}, "expect": -5},
+  {"function": "parse_amount", "args": {"text": "  7 "}, "expect": 700},
+  {"function": "parse_amount", "args": {"text": "1."}, "expect": {"$error": true}},
+  {"function": "parse_amount", "args": {"text": "1.234"}, "expect": {"$error": true}},
+  {"function": "parse_amount", "args": {"text": ""}, "expect": {"$error": true}},
+  {"function": "parse_amount", "args": {"text": ".5"}, "expect": {"$error": true}},
+  {"function": "parse_amount", "args": {"text": "-"}, "expect": {"$error": true}},
+  {"function": "format_amount", "args": {"cents": -75}, "expect": "-0.75"},
+  {"function": "format_amount", "args": {"cents": 5}, "expect": "0.05"},
+  {"function": "parse_entry", "args": {"line": "2024-01-02,food,-3.5"}, "expect": {"date": "2024-01-02", "account": "food", "cents": -350}},
+  {"function": "parse_entry", "args": {"line": " 2024-01-05 , rent , -1200.00 "}, "expect": {"date": "2024-01-05", "account": "rent", "cents": -120000}},
+  {"function": "parse_entry", "args": {"line": "2024-01-02,food"}, "expect": {"$error": true}},
+  {"function": "balances", "args": {"lines": ["2024-01-01,cash,100", "  # note", "", "2024-01-02,cash,-0.75", "2024-01-03,bank,12.5"]}, "expect": {"cash": 9925, "bank": 1250}},
+  {"function": "balances", "args": {"lines": ["2024-01-01,cash,1.2.3"]}, "expect": {"$error": true}},
+  {"function": "balances", "args": {"lines": []}, "expect": {}},
+  {"function": "balance_report", "args": {"lines": ["d,zeta,1", "d,alpha,-0.5", "d,alpha,0.25"]}, "expect": ["alpha: -0.25", "zeta: 1.00"]}
+]}

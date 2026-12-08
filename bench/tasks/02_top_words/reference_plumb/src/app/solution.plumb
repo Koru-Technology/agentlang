@@ -1,0 +1,32 @@
+module app.solution
+
+pub type WordCount:
+    word: Text
+    count: Int
+
+pub fn top_words(text: Text, n: Int) -> List[WordCount]:
+    why "the n most frequent words, by count descending then word ascending"
+    example top_words(text: "the cat and the hat", n: 2) == [WordCount(word: "the", count: 2), WordCount(word: "and", count: 1)]
+    example top_words(text: "", n: 3) == []
+    example top_words(text: "Hello, hello! HELLO?", n: 5) == [WordCount(word: "hello", count: 3)]
+    example top_words(text: "don't stop", n: -1) == []
+    if n <= 0:
+        return []
+    counts: Map[Text, Int] = {}
+    for word in words(text):
+        seen = counts.get_or(key: word, default: 0)
+        counts.insert(key: word, value: seen + 1)
+    ranked = counts.entries().sort_by(fn(e): 0 - e.value)
+    top = ranked.slice(from: 0, to: n)
+    return top.map(fn(e): WordCount(word: e.key, count: e.value))
+
+fn words(text: Text) -> List[Text]:
+    why "lowercase runs of ASCII letters"
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    spaced = text.lower().chars().map(fn(ch): letter_or_space(ch: ch, letters: letters))
+    return spaced.join("").split_whitespace()
+
+fn letter_or_space(ch: Text, letters: Text) -> Text:
+    if letters.contains(ch):
+        return ch
+    return " "

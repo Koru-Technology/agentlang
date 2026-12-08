@@ -1,0 +1,17 @@
+{
+  "id": "09_cart_coupon",
+  "title": "Add coupon checkout to a shopping-cart module",
+  "pain_points": ["P13", "P9", "P11", "P20"],
+  "kind": "edit",
+  "difficulty": "medium",
+  "functions": [
+    {"name": "line_total", "params": [{"name": "item", "type": "Item"}], "returns": "Int", "returns_kind": "plain"},
+    {"name": "subtotal", "params": [{"name": "items", "type": "List[Item]"}], "returns": "Int", "returns_kind": "plain"},
+    {"name": "percent_of", "params": [{"name": "cents", "type": "Int"}, {"name": "percent", "type": "Int"}], "returns": "Int", "returns_kind": "plain"},
+    {"name": "format_cents", "params": [{"name": "cents", "type": "Int"}], "returns": "Text", "returns_kind": "plain"},
+    {"name": "shipping_cents", "params": [{"name": "subtotal_cents", "type": "Int"}], "returns": "Int", "returns_kind": "plain"},
+    {"name": "checkout_total", "params": [{"name": "items", "type": "List[Item]"}, {"name": "coupon", "type": "Text"}], "returns": "Int", "returns_kind": "result"},
+    {"name": "checkout_label", "params": [{"name": "items", "type": "List[Item]"}, {"name": "coupon", "type": "Text"}], "returns": "Text", "returns_kind": "result"}
+  ],
+  "records": {"Item": {"sku": "Text", "unit_cents": "Int", "qty": "Int"}}
+}

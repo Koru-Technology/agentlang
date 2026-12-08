@@ -1,0 +1,13 @@
+[package]
+name = "plumb"
+version = "0.1.0"
+edition = "2021"
+description = "Reference checker and interpreter for Plumb, an LLM-native programming language"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = "0.8"
+
+[profile.release]
+opt-level = 3
+debug = false

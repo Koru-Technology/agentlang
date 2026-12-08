@@ -1,0 +1,11 @@
+{
+  "id": "02_top_words",
+  "title": "Most frequent words",
+  "pain_points": ["P10", "P20"],
+  "kind": "greenfield",
+  "difficulty": "easy",
+  "functions": [
+    {"name": "top_words", "params": [{"name": "text", "type": "Text"}, {"name": "n", "type": "Int"}], "returns": "List[WordCount]", "returns_kind": "plain"}
+  ],
+  "records": {"WordCount": {"word": "Text", "count": "Int"}}
+}

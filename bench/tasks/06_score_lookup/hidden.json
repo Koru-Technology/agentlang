@@ -1,0 +1,19 @@
+{"cases": [
+  {"function": "latest_score", "args": {"entries": [{"name": "a", "score": 5}, {"name": "b", "score": 3}, {"name": "a", "score": 7}], "name": "a"}, "expect": 7},
+  {"function": "latest_score", "args": {"entries": [], "name": "a"}, "expect": null},
+  {"function": "latest_score", "args": {"entries": [{"name": "a", "score": 0}], "name": "a"}, "expect": 0},
+  {"function": "latest_score", "args": {"entries": [{"name": "A", "score": 1}], "name": "a"}, "expect": null},
+  {"function": "latest_score", "args": {"entries": [{"name": "a", "score": 4}, {"name": "a", "score": 0}], "name": "a"}, "expect": 0},
+  {"function": "average_score", "args": {"entries": [{"name": "a", "score": 1}, {"name": "a", "score": 2}], "name": "a"}, "expect": 1.5},
+  {"function": "average_score", "args": {"entries": [{"name": "a", "score": 3}, {"name": "b", "score": 4}], "name": "b"}, "expect": 4.0},
+  {"function": "average_score", "args": {"entries": [{"name": "a", "score": 0}, {"name": "a", "score": 0}], "name": "a"}, "expect": 0.0},
+  {"function": "average_score", "args": {"entries": [], "name": "a"}, "expect": null},
+  {"function": "average_score", "args": {"entries": [{"name": "a", "score": 1}, {"name": "a", "score": 2}, {"name": "a", "score": 2}], "name": "a"}, "expect": 1.6666666666666667},
+  {"function": "average_score", "args": {"entries": [{"name": "a", "score": -3}, {"name": "a", "score": 2}], "name": "a"}, "expect": -0.5},
+  {"function": "average_score", "args": {"entries": [{"name": "a", "score": 0}, {"name": "b", "score": 9}], "name": "a"}, "expect": 0.0},
+  {"function": "score_report", "args": {"entries": [{"name": "a", "score": 0}, {"name": "b", "score": 4}, {"name": "a", "score": -2}], "names": ["a", "b", "c"]}, "expect": ["a: -2", "b: 4", "c: no score"]},
+  {"function": "score_report", "args": {"entries": [{"name": "z", "score": 0}], "names": ["z"]}, "expect": ["z: 0"]},
+  {"function": "score_report", "args": {"entries": [], "names": []}, "expect": []},
+  {"function": "score_report", "args": {"entries": [{"name": "x", "score": 1}], "names": ["x", "x"]}, "expect": ["x: 1", "x: 1"]},
+  {"function": "score_report", "args": {"entries": [{"name": "x", "score": 5}, {"name": "x", "score": 0}], "names": ["x", "y"]}, "expect": ["x: 0", "y: no score"]}
+]}

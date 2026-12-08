@@ -1,0 +1,49 @@
+module app.solution
+
+pub fn order_tasks(deps: Map[Text, List[Text]]) -> Result[List[Text], Text]:
+    why "dependency order of all tasks, ties broken by the smallest name"
+    example order_tasks({"deploy": ["build", "test"], "test": ["build"], "build": [], "docs": []}) == ok(["build", "docs", "test", "deploy"])
+    example order_tasks({"a": ["b"], "b": ["a"]}).is_err() == true
+    example order_tasks({"a": ["x"]}).is_err() == true
+    example order_tasks({"B": [], "a": [], "C": ["a", "a"]}) == ok(["B", "a", "C"])
+    for entry in deps.entries():
+        for dep in entry.value:
+            if not deps.contains_key(dep):
+                return err("unknown dependency: " ++ dep)
+    order: List[Text] = []
+    placed: Set[Text] = std.set.new()
+    while order.len() < deps.len() bound 1000000:
+        match next_ready(deps: deps, placed: placed):
+            case some(next):
+                order.push(next)
+                placed.insert(next)
+            case none:
+                return err("dependency cycle")
+    return ok(order)
+
+fn next_ready(deps: Map[Text, List[Text]], placed: Set[Text]) -> Option[Text]:
+    why "smallest unplaced task whose dependencies are all placed"
+    for entry in deps.entries():
+        if not placed.contains(entry.key) and std.set.from_list(xs: entry.value).difference(placed).len() == 0:
+            return some(entry.key)
+    return none
+
+pub fn blocked_by(deps: Map[Text, List[Text]], task: Text) -> Result[List[Text], Text]:
+    why "sorted names of all tasks that transitively depend on task"
+    example blocked_by(deps: {"deploy": ["build", "test"], "test": ["build"], "build": [], "docs": []}, task: "build") == ok(["deploy", "test"])
+    example blocked_by(deps: {"a": []}, task: "nope").is_err() == true
+    example blocked_by(deps: {"a": ["b"], "b": ["a"], "c": []}, task: "a") == ok(["b"])
+    if not deps.contains_key(task):
+        return err("unknown task: " ++ task)
+    found: Set[Text] = std.set.new()
+    frontier = [task]
+    while not frontier.is_empty() bound 1000000:
+        fresh = dependents(deps: deps, of: frontier, skip: found.union(std.set.from_list(xs: [task])))
+        found = found.union(std.set.from_list(xs: fresh))
+        frontier = fresh
+    return ok(found.to_list())
+
+fn dependents(deps: Map[Text, List[Text]], of: List[Text], skip: Set[Text]) -> List[Text]:
+    why "tasks not in skip that directly depend on any task in of"
+    all_tasks = deps.keys()
+    return all_tasks.filter(fn(t): not skip.contains(t) and deps.get_or(key: t, default: []).any(fn(d): of.contains(d)))

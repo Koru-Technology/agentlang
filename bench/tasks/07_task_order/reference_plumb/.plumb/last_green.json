@@ -1,0 +1,29 @@
+{
+  "tree_hash": "26a6978bf120c18f",
+  "items": {
+    "app.solution.blocked_by": {
+      "body": "803c08b660bae075",
+      "tests": "dc17a034ad24f6f8",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.dependents": {
+      "body": "1fcd59c1c459ad3c",
+      "tests": "cbf29ce484222325",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.next_ready": {
+      "body": "743dfc0659082531",
+      "tests": "cbf29ce484222325",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.order_tasks": {
+      "body": "40bd2893ff71381e",
+      "tests": "19dd34f405703b88",
+      "effects": [],
+      "overrides": []
+    }
+  }
+}

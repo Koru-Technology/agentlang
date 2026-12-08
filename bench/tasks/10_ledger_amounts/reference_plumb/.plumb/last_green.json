@@ -1,0 +1,44 @@
+{
+  "tree_hash": "63340f620b5c254a",
+  "items": {
+    "app.solution.Entry": {
+      "body": "9bea0fe805412fcb"
+    },
+    "app.solution.balance_report": {
+      "body": "a4c1fadac642429e",
+      "tests": "ec8fab4d087757a0",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.balances": {
+      "body": "abc6025b4092ae2a",
+      "tests": "b72d370173404f6c",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.format_amount": {
+      "body": "664bd43928396f2a",
+      "tests": "6e13455df2d830e1",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.parse_amount": {
+      "body": "8afe0ee958b4747f",
+      "tests": "b6faa2ae8d81ce2e",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.parse_entry": {
+      "body": "d635ab86ae28f2ef",
+      "tests": "62616457d34e3c4b",
+      "effects": [],
+      "overrides": []
+    },
+    "app.solution.unsigned_cents": {
+      "body": "9b590f62c9a067d9",
+      "tests": "cbf29ce484222325",
+      "effects": [],
+      "overrides": []
+    }
+  }
+}

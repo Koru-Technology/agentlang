@@ -1,0 +1,51 @@
+module shop.model
+
+pub enum Status:
+    draft
+    placed
+    paid
+    shipped
+    delivered
+    cancelled
+    refunded
+
+pub enum Tier:
+    standard
+    silver
+    gold
+
+pub type Product:
+    sku: Text
+    name: Text
+    price_cents: Int
+    category: Text
+    weight_grams: Int
+
+pub type Line:
+    sku: Text
+    qty: Int
+
+pub type Customer:
+    id: Text
+    name: Text
+    tier: Tier
+    region: Text
+
+pub type Order:
+    id: Text
+    customer_id: Text
+    lines: List[Line]
+    status: Status
+    coupon: Text
+
+pub type Totals:
+    subtotal: Int
+    discount: Int
+    tax: Int
+    shipping: Int
+    total: Int
+
+pub fn all_statuses() -> List[Status]:
+    why "every status, in workflow order"
+    example all_statuses().len() == 7
+    return [draft, placed, paid, shipped, delivered, cancelled, refunded]
