@@ -1,7 +1,7 @@
-//! Parser for Plumb 0.2 (indentation-structured). It accepts loose input — omitted local and
+//! Parser for Agentlang 0.2 (indentation-structured). It accepts loose input — omitted local and
 //! loop-variable types, omitted `-> Unit` and `effects`, `def`, `elif`/`else if`, `case _`/`else`,
 //! `x += 1`, `name=value` arguments, `range(...)` loops, lambdas, `True`/`False` — and builds the
-//! same AST as the strict form. The checker infers what was omitted and `plumb fix` prints the
+//! same AST as the strict form. The checker infers what was omitted and `agentlang fix` prints the
 //! canonical text.
 
 use crate::ast::*;
@@ -35,7 +35,7 @@ fn foreign_line_start(word: &str) -> Option<(&'static str, &'static str)> {
         "end" | "endif" | "fi" | "done" | "endfor" | "endwhile" => ("block terminator", "blocks end where the indentation returns to the outer level; there are no `end` lines"),
         "then" | "do" | "begin" => ("old block syntax", "blocks open with `:` at the end of the line, e.g. `if c:`, `for x in xs:`"),
         "assert" => ("assert", "use `example` lines on the function or `expect` inside a `test` block; runtime checks are `requires`/`ensures` or fail(why: \"...\")"),
-        "with" | "yield" | "async" | "await" | "global" | "nonlocal" => ("unsupported construct", "not part of Plumb"),
+        "with" | "yield" | "async" | "await" | "global" | "nonlocal" => ("unsupported construct", "not part of Agentlang"),
         _ => return None,
     })
 }
@@ -373,7 +373,7 @@ impl<'a> Parser<'a> {
             f.effects_span = sp;
         }
         self.open_block(&format!("`fn {}`", name))?;
-        // header sections (any order on input; the canonical order is restored by `plumb fix`)
+        // header sections (any order on input; the canonical order is restored by `agentlang fix`)
         let mut first = true;
         loop {
             self.skip_newlines();
@@ -1650,7 +1650,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Parse a standalone expression (used by `plumb eval --expr`).
+/// Parse a standalone expression (used by `agentlang eval --expr`).
 pub fn parse_expr_text(src: &str) -> Result<Expr, Diag> {
     let toks = crate::lexer::lex(src)?;
     let mut p = Parser::new(&toks);

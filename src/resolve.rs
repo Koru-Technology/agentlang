@@ -1,6 +1,6 @@
 //! Name resolution for loose input (runs after parsing, before the checker).
 //!
-//! Short names are qualified in place so that the checker, the interpreter and `plumb fix` all see
+//! Short names are qualified in place so that the checker, the interpreter and `agentlang fix` all see
 //! fully qualified paths:
 //! - items of the current module: `helper(x)`, `Interval(...)`, `Shape.circle` → `app.m.helper` …
 //! - prelude names: `some`/`Some`, `none`/`None`, `ok`/`Ok`, `err`/`Err`, `Option`, `Result`

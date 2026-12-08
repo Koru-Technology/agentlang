@@ -1,0 +1,6 @@
+[project]
+name = "cart_coupon"
+agentlang = "0.1"
+
+[grants]
+main = []

@@ -1,9 +1,9 @@
-//! `plumb edit`: change one item by name instead of by line numbers or exact text matches.
+//! `agentlang edit`: change one item by name instead of by line numbers or exact text matches.
 //!
-//!   plumb edit show PATH          print the item's source
-//!   plumb edit set PATH           replace the item with the text on stdin
-//!   plumb edit add MODULE         append the item(s) on stdin to a module
-//!   plumb edit remove PATH        delete the item
+//!   agentlang edit show PATH          print the item's source
+//!   agentlang edit set PATH           replace the item with the text on stdin
+//!   agentlang edit add MODULE         append the item(s) on stdin to a module
+//!   agentlang edit remove PATH        delete the item
 //!
 //! PATH is `module.path.name` (a function, type, enum or const) or `module.path."test name"`.
 //! The edited file must still parse, or nothing is written. Each change is followed by a check.
@@ -44,7 +44,7 @@ fn located(proj: &project::Project, path: &str) -> Result<(usize, u32, u32), J> 
         .files
         .iter()
         .position(|f| f.module.as_ref().map(|m| m.path == module).unwrap_or(false))
-        .ok_or_else(|| json!({"error": format!("no module `{}` (or it does not parse; see plumb check)", module)}))?;
+        .ok_or_else(|| json!({"error": format!("no module `{}` (or it does not parse; see agentlang check)", module)}))?;
     let m = proj.files[fi].module.as_ref().unwrap();
     let names: Vec<String> = m.items.iter().map(item_name).collect();
     let it = m.items.iter().find(|i| item_name(i) == name).ok_or_else(|| json!({"error": format!("no item `{}` in {}", name, module), "items": names}))?;
@@ -90,7 +90,7 @@ pub fn cmd(root: &Path, args: &[String]) -> (J, i32) {
                 if sub == "set" {
                     let new = stdin_text();
                     if new.trim().is_empty() {
-                        return (json!({"error": "no item text on stdin; use `plumb edit remove` to delete"}), 2);
+                        return (json!({"error": "no item text on stdin; use `agentlang edit remove` to delete"}), 2);
                     }
                     ls.splice(from..to, new.split('\n').map(|s| s.to_string()));
                 } else {
@@ -125,7 +125,7 @@ pub fn cmd(root: &Path, args: &[String]) -> (J, i32) {
             }
         }
         _ => (
-            json!({"error": "usage: plumb edit show|set|remove PATH, plumb edit add MODULE (item text on stdin)", "example": "plumb edit set app.solution.merge < new_merge.plumb"}),
+            json!({"error": "usage: agentlang edit show|set|remove PATH, agentlang edit add MODULE (item text on stdin)", "example": "agentlang edit set app.solution.merge < new_merge.agentlang"}),
             2,
         ),
     }
@@ -147,7 +147,7 @@ pub struct PutResult {
     pub rejected: Vec<String>,
 }
 
-/// `plumb put [MODULE]`: upsert the items on stdin by name, across the whole project. An item whose
+/// `agentlang put [MODULE]`: upsert the items on stdin by name, across the whole project. An item whose
 /// name exists is replaced where it lives; a new item goes to the module named by the nearest
 /// `module X` line above it on stdin (or MODULE, or the module of the item before it, or the only
 /// module). Nothing is written unless every changed file still parses.
@@ -948,7 +948,7 @@ fn take_line_edits(input: &str) -> Result<(String, Vec<LineEdit>), String> {
 }
 
 fn seen_path(root: &Path) -> std::path::PathBuf {
-    root.join(".plumb").join("seen.json")
+    root.join(".agentlang").join("seen.json")
 }
 
 /// Remember the lines that were shown with a number: (module short name, line, text). A later
@@ -962,7 +962,7 @@ pub fn note_shown(root: &Path, rows: &[(String, u32, String)]) {
     for (m, l, t) in rows {
         j.insert(format!("{}:{}", m, l), json!(t.trim()));
     }
-    let _ = std::fs::create_dir_all(root.join(".plumb"));
+    let _ = std::fs::create_dir_all(root.join(".agentlang"));
     let _ = std::fs::write(seen_path(root), serde_json::Value::Object(j).to_string());
 }
 
@@ -979,7 +979,7 @@ fn relocate(root: &Path, module: &str, line: u32, lines: &[String]) -> Result<u3
     if hits.len() == 1 {
         Ok(hits[0] as u32)
     } else {
-        Err(format!("line {} of {} is no longer the line that was shown (`{}`): the file changed since. `plumb show NAME` gives the current lines; nothing was written", line, module, shown))
+        Err(format!("line {} of {} is no longer the line that was shown (`{}`): the file changed since. `agentlang show NAME` gives the current lines; nothing was written", line, module, shown))
     }
 }
 

@@ -153,7 +153,7 @@ impl Value {
         }
     }
 
-    /// Plumb literal syntax, used in diagnostics.
+    /// Agentlang literal syntax, used in diagnostics.
     pub fn show(&self) -> String {
         match self {
             Value::Unit => "Unit".into(),
@@ -180,7 +180,7 @@ impl Value {
         }
     }
 
-    /// JSON encoding used by `plumb eval` (language-neutral benchmark protocol).
+    /// JSON encoding used by `agentlang eval` (language-neutral benchmark protocol).
     pub fn to_json(&self) -> serde_json::Value {
         use serde_json::{json, Map, Value as J};
         match self {

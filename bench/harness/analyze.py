@@ -1,8 +1,8 @@
 """Summarize a benchmark run: python3 analyze.py bench/results/<run_id>.jsonl [more.jsonl ...]
 
 Prints a Markdown report: per agent and language (solve rate, hidden-case rate, time, turns,
-tokens, cost), a per-task grid, a paired Plumb-minus-Python comparison with a bootstrap interval
-over tasks, and the Plumb diagnostics left in failed workspaces.
+tokens, cost), a per-task grid, a paired Agentlang-minus-Python comparison with a bootstrap interval
+over tasks, and the Agentlang diagnostics left in failed workspaces.
 """
 import collections
 import json
@@ -55,18 +55,18 @@ def main(paths):
     rows = load(paths)
     out = []
     agents = sorted({r["agent"] for r in rows})
-    langs = ["python", "plumb"]
+    langs = ["python", "agentlang"]
     tasks = sorted({r["task"] for r in rows})
 
     out.append("## Summary by agent and language\n")
-    out.append("| Agent | Lang | Runs | Solved (all hidden cases) | Mean hidden-case rate | Plumb green | Median wall s | Median turns | Median input tok | Median output tok | Mean cost $ | Nudged |")
+    out.append("| Agent | Lang | Runs | Solved (all hidden cases) | Mean hidden-case rate | Agentlang green | Median wall s | Median turns | Median input tok | Median output tok | Mean cost $ | Nudged |")
     out.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for a in agents:
         for l in langs:
             rs = [r for r in rows if r["agent"] == a and r["lang"] == l]
             if not rs:
                 continue
-            green = sum(1 for r in rs if r.get("plumb_verdict") == "green") if l == "plumb" else None
+            green = sum(1 for r in rs if r.get("agentlang_verdict") == "green") if l == "agentlang" else None
             out.append("| %s | %s | %d | %d (%.0f%%) | %.1f%% | %s | %s | %s | %s | %s | %s | %d |" % (
                 a, l, len(rs), sum(map(solved, rs)), 100 * sum(map(solved, rs)) / len(rs),
                 100 * mean([r["hidden_rate"] for r in rs]),
@@ -87,15 +87,15 @@ def main(paths):
                 cells.append("%d/%d" % (sum(map(solved, rs)), len(rs)) if rs else "–")
         out.append("| %s | %s |" % (t, " | ".join(cells)))
 
-    out.append("\n## Paired comparison: Plumb minus Python, per task, then averaged\n")
+    out.append("\n## Paired comparison: Agentlang minus Python, per task, then averaged\n")
     out.append("Each task gets the difference in solve rate and in mean hidden-case rate; the interval resamples tasks (95% bootstrap).\n")
-    out.append("| Agent | Δ solve rate | 95% CI | Δ hidden-case rate | 95% CI | Median wall ratio (Plumb/Python) | Median tokens ratio |")
+    out.append("| Agent | Δ solve rate | 95% CI | Δ hidden-case rate | 95% CI | Median wall ratio (Agentlang/Python) | Median tokens ratio |")
     out.append("| --- | --- | --- | --- | --- | --- | --- |")
     for a in agents:
         ds, dh, wr, tr = [], [], [], []
         for t in tasks:
             py = [r for r in rows if r["task"] == t and r["agent"] == a and r["lang"] == "python"]
-            pl = [r for r in rows if r["task"] == t and r["agent"] == a and r["lang"] == "plumb"]
+            pl = [r for r in rows if r["task"] == t and r["agent"] == a and r["lang"] == "agentlang"]
             if not py or not pl:
                 continue
             ds.append(mean([solved(r) for r in pl]) - mean([solved(r) for r in py]))
@@ -114,7 +114,7 @@ def main(paths):
             a, 100 * mean(ds), 100 * lo, 100 * hi, 100 * mean(dh), 100 * lo2, 100 * hi2, med(wr) or 0, med(tr) or 0))
 
     out.append("\n## By task kind\n")
-    out.append("| Agent | Kind | Python solved | Plumb solved |")
+    out.append("| Agent | Kind | Python solved | Agentlang solved |")
     out.append("| --- | --- | --- | --- |")
     kinds = sorted({r.get("kind") or "?" for r in rows})
     for a in agents:
@@ -126,13 +126,13 @@ def main(paths):
             out.append("| %s | %s | %s | %s |" % (a, k, cell[0], cell[1]))
 
     out.append("\n## Unsolved runs\n")
-    out.append("| Run | Hidden | Status | Plumb verdict / codes | Failure reasons |")
+    out.append("| Run | Hidden | Status | Agentlang verdict / codes | Failure reasons |")
     out.append("| --- | --- | --- | --- | --- |")
     for r in sorted(rows, key=lambda r: (r["agent"], r["task"], r["lang"], r["rep"])):
         if solved(r):
             continue
-        codes = collections.Counter(r.get("plumb_codes") or [])
-        pv = ("%s %s" % (r.get("plumb_verdict"), ", ".join("%s×%d" % kv for kv in codes.most_common(4)))) if r["lang"] == "plumb" else "–"
+        codes = collections.Counter(r.get("agentlang_codes") or [])
+        pv = ("%s %s" % (r.get("agentlang_verdict"), ", ".join("%s×%d" % kv for kv in codes.most_common(4)))) if r["lang"] == "agentlang" else "–"
         out.append("| %s %s %s r%d | %d/%d | %s%s | %s | %s |" % (
             r["agent"], r["task"], r["lang"], r["rep"], r["hidden_passed"], r["hidden_total"], r["status"],
             " (nudged)" if r.get("nudged") else "", pv, "; ".join(r.get("failure_reasons") or [])[:120]))

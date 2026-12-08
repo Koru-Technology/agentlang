@@ -1,0 +1,6 @@
+[project]
+name = "render_comments"
+agentlang = "0.1"
+
+[grants]
+main = []

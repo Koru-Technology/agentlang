@@ -1,6 +1,6 @@
 # Benchmark tasks (Python side)
 
-Ten small coding tasks used to compare LLM coding agents writing Python vs. Plumb.
+Ten small coding tasks used to compare LLM coding agents writing Python vs. Agentlang.
 Each directory holds `task.json` (neutral signature), `task.md` (requirement text given
 to the agent), `python/` (starting workspace: `solution.py` + `test_visible.py`),
 `reference/solution.py` (correct solution) and `hidden.json` (hidden test cases).

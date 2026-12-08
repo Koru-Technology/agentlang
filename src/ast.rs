@@ -282,7 +282,7 @@ pub enum ExprKind {
     Result,
     Old(Box<Expr>),
     /// `fn(x: T) -> U: body`; parameter types, return type and effects may be omitted in source
-    /// and are then inferred (and written back by `plumb fix`)
+    /// and are then inferred (and written back by `agentlang fix`)
     Closure { params: Vec<ClosureParam>, ret: Option<TypeExpr>, effects: Option<EffectsExpr>, body: Box<Expr> },
     /// `xs[i]` / `m[k]`: sugar for std.list.get / std.map.get (an Option), elaborated by the checker
     Index(Box<Expr>, Box<Expr>),

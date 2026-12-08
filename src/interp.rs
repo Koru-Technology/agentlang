@@ -35,7 +35,7 @@ enum Flow {
 #[derive(Clone)]
 pub struct Caps {
     pub test_mode: bool,
-    /// None: everything allowed (tests use fakes); Some: only these labels (sandbox for `plumb run`)
+    /// None: everything allowed (tests use fakes); Some: only these labels (sandbox for `agentlang run`)
     pub granted: Option<BTreeSet<String>>,
 }
 
@@ -927,7 +927,7 @@ impl<'a> Interp<'a> {
         match &self.caps.granted {
             None => Ok(()),
             Some(g) if g.contains(label) => Ok(()),
-            Some(_) => self.fail(format!("capability `{}` is not granted to this program (plumb.toml [grants])", label), span),
+            Some(_) => self.fail(format!("capability `{}` is not granted to this program (agentlang.toml [grants])", label), span),
         }
     }
 

@@ -1,13 +1,13 @@
-"""Run coding agents on the Python and Plumb versions of each benchmark task and grade them.
+"""Run coding agents on the Python and Agentlang versions of each benchmark task and grade them.
 
 Usage:
-  python3 -I run_bench.py --run-id ID [--agents claude,opencode] [--langs python,plumb]
+  python3 -I run_bench.py --run-id ID [--agents claude,opencode] [--langs python,agentlang]
                           [--tasks 01,02,...|all|multi|M1,M2,...] [--reps N] [--claude-model sonnet]
                           [--claude-workers 2]
 
-Each run gets a fresh workspace outside the repository (copied from tasks/<task>/<python|plumb>),
-the same prompt shape for both languages (task text + language notes; Plumb gets its rules from `plumb brief`),
-then the hidden cases are run with py_runner.py / plumb_runner.py. Results are appended to
+Each run gets a fresh workspace outside the repository (copied from tasks/<task>/<python|agentlang>),
+the same prompt shape for both languages (task text + language notes; Agentlang gets its rules from `agentlang brief`),
+then the hidden cases are run with py_runner.py / agentlang_runner.py. Results are appended to
 bench/results/<ID>.jsonl. OpenCode (local Inkling via MTPLX) runs strictly one at a time, and a
 memory guard kills a local run if free system memory drops below a floor.
 """
@@ -28,9 +28,9 @@ REPO = os.path.dirname(BENCH)
 TASKS = os.path.join(BENCH, "tasks")
 MULTI = os.path.join(BENCH, "multi")
 RESULTS = os.path.join(BENCH, "results")
-GUIDE = os.path.join(REPO, "docs", "PLUMB.md")
-PLUMB_BIN = os.path.join(REPO, "target", "release", "plumb")
-RUN_ROOT = os.environ.get("PLUMB_BENCH_RUNS", os.path.expanduser("~/plumb-bench-runs"))
+GUIDE = os.path.join(REPO, "docs", "AGENTLANG.md")
+AGENTLANG_BIN = os.path.join(REPO, "target", "release", "agentlang")
+RUN_ROOT = os.environ.get("AGENTLANG_BENCH_RUNS", os.path.expanduser("~/agentlang-bench-runs"))
 OPENCODE_MODEL = "mtplx/mtplx-inkling-2-mini-optimized-quality"
 MEM_FLOOR_PCT = 8
 LOCK = threading.Lock()
@@ -40,10 +40,10 @@ Implement the task below in solution.py. Keep function names and parameter names
 Use only the Python standard library. Check your work by running `python3 test_visible.py` (it prints ok) plus any checks you add yourself.
 When the task is complete, stop and reply with a one-line summary."""
 
-PLUMB_NOTES = """You are working in the current directory, a small project in Plumb, a programming language you have not seen before.
-Run `plumb brief` first: it prints the language rules, the project's code and how to submit code. Then implement the task below in module app.solution.
+AGENTLANG_NOTES = """You are working in the current directory, a small project in Agentlang, a programming language you have not seen before.
+Run `agentlang brief` first: it prints the language rules, the project's code and how to submit code. Then implement the task below in module app.solution.
 Keep function names, parameter names and record field names exactly as they are in the code or the task (callers use named arguments).
-The `plumb` command is on your PATH. The task is complete when `plumb put` replies "verdict: green" and its probe rows agree with the task.
+The `agentlang` command is on your PATH. The task is complete when `agentlang put` replies "verdict: green" and its probe rows agree with the task.
 When the task is complete, stop and reply with a one-line summary."""
 
 
@@ -52,17 +52,17 @@ Make the change described in the task below. Keep existing function names and pa
 Use only the Python standard library. Check your work by running `python3 test_visible.py` (it prints ok) plus any checks you add yourself; where the task changes behaviour that test_visible.py asserts, update it.
 When the task is complete, stop and reply with a one-line summary."""
 
-PLUMB_MULTI_NOTES = """You are working in the current directory, a project in Plumb, a programming language you have not seen before: the modules shop.* (src/shop/*.plumb).
-Run `plumb brief WORD...` first, giving it the names or words from the task that the change is about (functions, types, modules; for example `plumb brief order_total coupon`): it prints the language rules, a map of the project, the source of what you named and how to change code. Then make the change described in the task below.
+AGENTLANG_MULTI_NOTES = """You are working in the current directory, a project in Agentlang, a programming language you have not seen before: the modules shop.* (src/shop/*.agentlang).
+Run `agentlang brief WORD...` first, giving it the names or words from the task that the change is about (functions, types, modules; for example `agentlang brief order_total coupon`): it prints the language rules, a map of the project, the source of what you named and how to change code. Then make the change described in the task below.
 Keep existing function names, parameter names and record field names exactly as they are unless the task says otherwise (callers use named arguments); errors are `err(...)` results, as in the existing code.
-The `plumb` command is on your PATH. The task is complete when `plumb put` replies "verdict: green" and its probe rows agree with the task.
+The `agentlang` command is on your PATH. The task is complete when `agentlang put` replies "verdict: green" and its probe rows agree with the task.
 When the task is complete, stop and reply with a one-line summary."""
 
 
-PLUMB_CONTEXT_NOTES = """You are working in the current directory, a project in Plumb, a programming language you have not seen before.
-The project's agent context file, which the Plumb toolchain keeps current, follows below: language rules, the project's code or a map of it, and how to read and change code. You do not need to run `plumb brief`.
+AGENTLANG_CONTEXT_NOTES = """You are working in the current directory, a project in Agentlang, a programming language you have not seen before.
+The project's agent context file, which the Agentlang toolchain keeps current, follows below: language rules, the project's code or a map of it, and how to read and change code. You do not need to run `agentlang brief`.
 Make the change described in the task. Keep existing function names, parameter names and record field names exactly as they are unless the task says otherwise (callers use named arguments); errors are `err(...)` results.
-The `plumb` command is on your PATH. The task is complete when `plumb put` replies "verdict: green" and its probe rows agree with the task.
+The `agentlang` command is on your PATH. The task is complete when `agentlang put` replies "verdict: green" and its probe rows agree with the task.
 When the task is complete, stop and reply with a one-line summary."""
 
 
@@ -92,17 +92,17 @@ def build_prompt(task, lang, context=None):
         md = f.read()
     if lang == "python" and context:
         return PY_MULTI_NOTES + "\nThe project's source files follow below the task, as they are now: you do not need to read them again." + "\n\n# Task\n\n" + md + "\n\n# Project source\n\n" + context
-    if lang == "plumb" and context:
-        return PLUMB_CONTEXT_NOTES + "\n\n# Task\n\n" + md + "\n\n# Agent context file (CLAUDE.md)\n\n" + context
+    if lang == "agentlang" and context:
+        return AGENTLANG_CONTEXT_NOTES + "\n\n# Task\n\n" + md + "\n\n# Agent context file (CLAUDE.md)\n\n" + context
     if is_multi(task):
-        return (PY_MULTI_NOTES if lang == "python" else PLUMB_MULTI_NOTES) + "\n\n# Task\n\n" + md
+        return (PY_MULTI_NOTES if lang == "python" else AGENTLANG_MULTI_NOTES) + "\n\n# Task\n\n" + md
     if lang == "python":
         return PY_NOTES + "\n\n# Task\n\n" + md
-    return PLUMB_NOTES + "\n\n# Task\n\n" + md
+    return AGENTLANG_NOTES + "\n\n# Task\n\n" + md
 
 
 # Commands an agent may run. Everything else is denied (scoped permissions, no bypass).
-ALLOWED_COMMANDS = ["plumb", "python3", "ls", "cat", "head", "tail", "grep", "wc", "pwd", "echo", "diff", "sort"]
+ALLOWED_COMMANDS = ["agentlang", "python3", "ls", "cat", "head", "tail", "grep", "wc", "pwd", "echo", "diff", "sort"]
 
 
 def agent_env():
@@ -153,7 +153,7 @@ def run_claude(ws, prompt, model, log_path, timeout):
                         if c.get("name") in ("Edit", "Write", "MultiEdit"):
                             m["edits"] += 1
                         cmdline = inp.get("command", "") if isinstance(inp, dict) else ""
-                        if "plumb check" in cmdline or "plumb put" in cmdline or "plumb accept" in cmdline or "test_visible" in cmdline:
+                        if "agentlang check" in cmdline or "agentlang put" in cmdline or "agentlang accept" in cmdline or "test_visible" in cmdline:
                             m["checks"] += 1
             if ev.get("type") == "result":
                 m["turns"] = ev.get("num_turns")
@@ -208,7 +208,7 @@ def run_opencode(ws, prompt, log_path, timeout, start_dir):
     with open(log_path, "w") as log:
         for attempt in range(2):
             if attempt == 0:
-                cmd = base + ["--title", "plumb-bench", prompt]
+                cmd = base + ["--title", "agentlang-bench", prompt]
             else:
                 log.flush()
                 sid = session_id(log_path)
@@ -248,7 +248,7 @@ def run_opencode(ws, prompt, log_path, timeout, start_dir):
                 if tool in ("edit", "write", "patch", "multiedit"):
                     m["edits"] += 1
                 cmdline = state_input.get("command", "") if isinstance(state_input, dict) else ""
-                if "plumb check" in cmdline or "plumb put" in cmdline or "test_visible" in cmdline:
+                if "agentlang check" in cmdline or "agentlang put" in cmdline or "test_visible" in cmdline:
                     m["checks"] += 1
             if ev.get("type") == "step_finish" or part.get("type") == "step-finish":
                 m["turns"] += 1
@@ -263,7 +263,7 @@ def grade(task, lang, ws):
     if lang == "python":
         cmd = [sys.executable, "-I", os.path.join(HERE, "py_runner.py"), ws, hidden]
     else:
-        cmd = [sys.executable, "-I", os.path.join(HERE, "plumb_runner.py"), ws, hidden, PLUMB_BIN]
+        cmd = [sys.executable, "-I", os.path.join(HERE, "agentlang_runner.py"), ws, hidden, AGENTLANG_BIN]
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=900).stdout
         return json.loads(out)
@@ -291,18 +291,18 @@ def job(run_id, task, lang, agent, rep, args):
     ws = os.path.join(RUN_ROOT, run_id, name)
     if os.path.exists(ws):
         shutil.rmtree(ws)
-    shutil.copytree(start_dir(task, lang), ws, ignore=shutil.ignore_patterns(".plumb", "__pycache__"))
+    shutil.copytree(start_dir(task, lang), ws, ignore=shutil.ignore_patterns(".agentlang", "__pycache__"))
     logs = os.path.join(RUN_ROOT, run_id, "logs")
     os.makedirs(logs, exist_ok=True)
     log_path = os.path.join(logs, name + ".jsonl")
     context = None
-    if lang == "plumb" and args.plumb_context:
+    if lang == "agentlang" and args.agentlang_context:
         # the toolchain writes the agent context file as part of project setup (also the probe baseline)
-        subprocess.run([os.path.join(RUN_ROOT, "bin", "plumb"), "brief", ws, "--write", "CLAUDE.md"], capture_output=True, text=True, timeout=120)
+        subprocess.run([os.path.join(RUN_ROOT, "bin", "agentlang"), "brief", ws, "--write", "CLAUDE.md"], capture_output=True, text=True, timeout=120)
         with open(os.path.join(ws, "CLAUDE.md")) as f:
             context = f.read()
     if lang == "python" and args.python_context:
-        # the control for the Plumb context file: the same head start, the whole source in the prompt
+        # the control for the Agentlang context file: the same head start, the whole source in the prompt
         parts = []
         for dp, _, fns in sorted(os.walk(ws)):
             for fn in sorted(fns):
@@ -329,7 +329,7 @@ def job(run_id, task, lang, agent, rep, args):
         "hidden_passed": g.get("passed", 0), "hidden_total": g.get("total", 0),
         "hidden_rate": round(g.get("passed", 0) / g["total"], 4) if g.get("total") else 0.0,
         "failure_reasons": sorted({(f.get("reason") or "")[:60] for f in g.get("failures", [])}),
-        "plumb_verdict": g.get("plumb_verdict"), "plumb_codes": g.get("plumb_codes"),
+        "agentlang_verdict": g.get("agentlang_verdict"), "agentlang_codes": g.get("agentlang_codes"),
         "visible": visible_check(lang, ws), "workspace": ws, "log": log_path,
     }
     rec.update(m)
@@ -338,7 +338,7 @@ def job(run_id, task, lang, agent, rep, args):
         with open(os.path.join(RESULTS, run_id + ".jsonl"), "a") as f:
             f.write(json.dumps(rec) + "\n")
         print("[%s] %-40s hidden %d/%d  %s  %ss  verdict=%s" % (time.strftime("%H:%M:%S"), name, rec["hidden_passed"], rec["hidden_total"],
-              rec["status"], rec["wall_s"], rec["plumb_verdict"]), flush=True)
+              rec["status"], rec["wall_s"], rec["agentlang_verdict"]), flush=True)
     return rec
 
 
@@ -346,17 +346,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-id", required=True)
     ap.add_argument("--agents", default="claude,opencode")
-    ap.add_argument("--langs", default="python,plumb")
+    ap.add_argument("--langs", default="python,agentlang")
     ap.add_argument("--tasks", default="all")
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--claude-model", default="sonnet")
     ap.add_argument("--claude-workers", type=int, default=2)
     ap.add_argument("--claude-timeout", type=int, default=1500)
     ap.add_argument("--opencode-timeout", type=int, default=2700)
-    ap.add_argument("--plumb-context", action="store_true",
-                    help="Plumb runs get the toolchain-written agent context file in the prompt instead of running `plumb brief`")
+    ap.add_argument("--agentlang-context", action="store_true",
+                    help="Agentlang runs get the toolchain-written agent context file in the prompt instead of running `agentlang brief`")
     ap.add_argument("--python-context", action="store_true",
-                    help="Python runs get the whole project source in the prompt (the control for --plumb-context)")
+                    help="Python runs get the whole project source in the prompt (the control for --agentlang-context)")
     ap.add_argument("--skip-done", action="store_true", help="skip jobs already recorded in the results file")
     args = ap.parse_args()
 
@@ -371,10 +371,10 @@ def main():
     langs = args.langs.split(",")
     agents = args.agents.split(",")
 
-    # tools on PATH for the agents: only the plumb binary (copied, so agents never see the source tree)
+    # tools on PATH for the agents: only the agentlang binary (copied, so agents never see the source tree)
     bindir = os.path.join(RUN_ROOT, "bin")
     os.makedirs(bindir, exist_ok=True)
-    shutil.copy2(PLUMB_BIN, os.path.join(bindir, "plumb"))
+    shutil.copy2(AGENTLANG_BIN, os.path.join(bindir, "agentlang"))
 
     done = set()
     res_path = os.path.join(RESULTS, args.run_id + ".jsonl")

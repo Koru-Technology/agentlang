@@ -1,4 +1,4 @@
-//! `plumb brief`: everything an agent needs to start, in one reply. The language rules that differ
+//! `agentlang brief`: everything an agent needs to start, in one reply. The language rules that differ
 //! from what a model already knows, the std functions, the project's code, and how to submit. It
 //! also records the current behaviour of every finished function, so later checks can show what
 //! an edit changed.
@@ -8,7 +8,7 @@ use crate::project;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-pub const RULES: &str = r#"Plumb is typed Python with these differences:
+pub const RULES: &str = r#"Agentlang is typed Python with these differences:
 - Errors are values. A function that can fail is `-> Result[T, Text]`: `return err("why")` or `return ok(value)`. `x = f(a)?` hands an error up to the caller. `int(text)` and `float(text)` return Results. There are no exceptions; never use `fail(...)` for an expected error.
 - No None. `Option[T]` is `some(x)` or `none`. `xs[i]`, `m[k]`, `xs.first()`, `xs.last()`, `xs.max()`, `text.find(p)` return Options; `m.get(k, default)` returns the value.
 - Read an Option or Result with `match v:` / `case some(x):` / `case none:` (or `case ok(x):` / `case err(e):`), with `.unwrap_or(default)`, or with `?`. Tests: `.is_some()`, `.is_none()`, `.is_ok()`, `.is_err()`.
@@ -25,7 +25,7 @@ Std methods:
 "#;
 
 pub const HOW: &str = r#"How to change code: one command writes and checks. Its text is any mix of these, for any module:
-plumb put <<'END'
+agentlang put <<'END'
 ...
 END
 - `@orders:17 new text` replaces line 17 as it was shown (`17| ...`), keeping its indentation; `@orders:17+ text` adds a line after it (repeat for more lines; leading spaces nest it deeper); `@orders:17` deletes it. Change existing code this way; send a whole body only when most of it changes.
@@ -35,7 +35,7 @@ END
 
 pub const REPLY: &str = r#"The reply is the verdict. `red` lists errors, each with its fix. `green` comes with `probes`: what the code returns for inputs nobody tested. Compare each row with the task: a wrong row is a bug; when all agree the task is done, stop there and do not re-check.
 Do not work out expected values yourself: write `example f(x) == ?` (one or two per new function) and compare the result the reply fills in with the task.
-If the shell refuses a heredoc, write the text to a file and run `plumb put FILE`. `plumb ask std std.text` lists a std module.
+If the shell refuses a heredoc, write the text to a file and run `agentlang put FILE`. `agentlang ask std std.text` lists a std module.
 "#;
 
 pub const MULTI: &str = r#"- `status_label.case refunded: return "Refunded"` adds a case to that function's match, or replaces it.
@@ -44,7 +44,7 @@ pub const MULTI: &str = r#"- `status_label.case refunded: return "Refunded"` add
 pub const CHANGE: &str = r#"- `shipping_cents(weight: Int, region: Text) -> Int:` (no `fn`) is a new signature for that function, with the changed lines or the whole body under it.
 "#;
 
-pub const CHANGE_NOTE: &str = r#"Old examples of functions you change are rewritten to the new results and listed (was ...): check each against the task. An example you send is never rewritten. `plumb accept` rewrites failed examples of functions you did not send.
+pub const CHANGE_NOTE: &str = r#"Old examples of functions you change are rewritten to the new results and listed (was ...): check each against the task. An example you send is never rewritten. `agentlang accept` rewrites failed examples of functions you did not send.
 "#;
 
 fn sig(it: &Item) -> String {
@@ -150,7 +150,7 @@ fn listed(label: &str, names: Option<&BTreeSet<String>>) -> String {
     }
 }
 
-/// What the words of a `plumb brief WORD...` call point at, as names for `show`: an item or
+/// What the words of a `agentlang brief WORD...` call point at, as names for `show`: an item or
 /// module with that name; for an enum also the functions that match on it, for a record the
 /// functions that build it (a change to either reaches them); failing that, the functions
 /// whose name, or else whose source, contains the word. Returns the names within a size
@@ -381,9 +381,9 @@ pub fn text(root: &Path, words: &[String]) -> Result<String, String> {
             }
         }
         if focus {
-            out.push_str("\nProject map. In full: what the source below uses (line, signature, `<-` callers, where an enum is matched, where a record is built). By name: everything else; `plumb show NAME...` prints the numbered source of any function, type or module.\n");
+            out.push_str("\nProject map. In full: what the source below uses (line, signature, `<-` callers, where an enum is matched, where a record is built). By name: everything else; `agentlang show NAME...` prints the numbered source of any function, type or module.\n");
         } else {
-            out.push_str("\nProject map: items with their line, `<-` the functions that call them, where an enum is matched and where a record is built. `plumb show NAME...` prints the numbered source of functions, types or whole modules.\n");
+            out.push_str("\nProject map: items with their line, `<-` the functions that call them, where an enum is matched and where a record is built. `agentlang show NAME...` prints the numbered source of functions, types or whole modules.\n");
         }
         for f in &proj.files {
             let lines: Vec<&str> = f.text.lines().collect();
@@ -435,11 +435,11 @@ pub fn text(root: &Path, words: &[String]) -> Result<String, String> {
                 }
             }
         }
-        let _ = std::fs::create_dir_all(root.join(".plumb"));
-        let _ = std::fs::write(root.join(".plumb/briefed"), "map");
+        let _ = std::fs::create_dir_all(root.join(".agentlang"));
+        let _ = std::fs::write(root.join(".agentlang/briefed"), "map");
         if !words.is_empty() {
             if picked.is_empty() {
-                out.push_str("\nNothing in the project has a name with the words you gave; `plumb show NAME...` prints source by the names in the map.\n");
+                out.push_str("\nNothing in the project has a name with the words you gave; `agentlang show NAME...` prints source by the names in the map.\n");
             } else {
                 out.push_str("\nSource of what you named, with line numbers:\n");
                 out.push_str(&show_with(root, &picked, false, false)?);
@@ -470,12 +470,12 @@ pub fn text(root: &Path, words: &[String]) -> Result<String, String> {
     Ok(out)
 }
 
-/// `plumb show NAME...`: the source of the named items (a function, type, enum, or a whole
+/// `agentlang show NAME...`: the source of the named items (a function, type, enum, or a whole
 /// module), each followed by the signatures of the project items it uses, so one reply is
 /// enough to edit it.
 pub fn show(root: &Path, names: &[String]) -> Result<String, String> {
     // after a brief with the project map, the signatures of what the code uses are already known
-    show_with(root, names, !root.join(".plumb/briefed").exists(), false)
+    show_with(root, names, !root.join(".agentlang/briefed").exists(), false)
 }
 
 /// `slim`: functions without their `why` / `example` lines, and no closing hint.

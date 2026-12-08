@@ -1,6 +1,0 @@
-[project]
-name = "shop"
-plumb = "0.2"
-
-[grants]
-main = ["log"]

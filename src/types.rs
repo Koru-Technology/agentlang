@@ -122,7 +122,7 @@ pub const EFFECT_LABELS: &[&str] = &[
 
 pub const PRIMITIVES: &[&str] = &["Int", "Float", "Bool", "Text", "Bytes", "Unit"];
 
-/// Foreign type names with the Plumb spelling.
+/// Foreign type names with the Agentlang spelling.
 pub fn foreign_type_hint(name: &str) -> Option<&'static str> {
     Some(match name {
         "int" | "i32" | "i64" | "u32" | "u64" | "usize" | "isize" | "Integer" | "long" | "number" => "Int",
@@ -139,7 +139,7 @@ pub fn foreign_type_hint(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Foreign value names (functions/constants) with the Plumb spelling.
+/// Foreign value names (functions/constants) with the Agentlang spelling.
 pub fn foreign_value_hint(name: &str) -> Option<&'static str> {
     Some(match name {
         "None" | "null" | "nil" | "undefined" | "Nothing" => "std.option.Option.none (there is no null)",

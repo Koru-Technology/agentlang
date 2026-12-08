@@ -4,16 +4,16 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn project(name: &str, src: &str, manifest_extra: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("plumb-golden-{}-{}", name, std::process::id()));
+    let dir = std::env::temp_dir().join(format!("agentlang-golden-{}-{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src/app")).unwrap();
-    std::fs::write(dir.join("plumb.toml"), format!("[project]\nname = \"t\"\n\n[grants]\nmain = [\"log\"]\n{}", manifest_extra)).unwrap();
-    std::fs::write(dir.join("src/app/m.plumb"), src).unwrap();
+    std::fs::write(dir.join("agentlang.toml"), format!("[project]\nname = \"t\"\n\n[grants]\nmain = [\"log\"]\n{}", manifest_extra)).unwrap();
+    std::fs::write(dir.join("src/app/m.agentlang"), src).unwrap();
     dir
 }
 
-fn plumb(args: &[&str], dir: &PathBuf) -> serde_json::Value {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_plumb"));
+fn agentlang(args: &[&str], dir: &PathBuf) -> serde_json::Value {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_agentlang"));
     c.arg(args[0]).arg(dir);
     for a in &args[1..] {
         c.arg(a);
@@ -24,7 +24,7 @@ fn plumb(args: &[&str], dir: &PathBuf) -> serde_json::Value {
 
 fn run_check(name: &str, src: &str, extra: &str, release: bool) -> (String, Vec<(String, String)>, serde_json::Value) {
     let dir = project(name, src, extra);
-    let v = if release { plumb(&["check", "--json", "--all", "--profile", "release"], &dir) } else { plumb(&["check", "--json", "--all"], &dir) };
+    let v = if release { agentlang(&["check", "--json", "--all", "--profile", "release"], &dir) } else { agentlang(&["check", "--json", "--all"], &dir) };
     let codes = v["diagnostics"].as_array().unwrap().iter().map(|d| (d["code"].as_str().unwrap().to_string(), d["severity"].as_str().unwrap().to_string())).collect();
     let _ = std::fs::remove_dir_all(&dir);
     (v["verdict"]["verdict"].as_str().unwrap().to_string(), codes, v)
@@ -145,8 +145,8 @@ fn effects_are_checked_or_inferred() {
     expect_codes("effects", "pub fn f(p: Text) -> Bool:\n    effects {}\n    example f(\"x\") == false\n    return std.fs.exists(path: p)\n", &["E-EFFECT-UNDECLARED"]);
     // without an `effects` line the effects are inferred, through callers too
     let dir = project("infer", &wrap("fn g(p: Text) -> Bool:\n    return std.fs.exists(path: p)\n\npub fn f(p: Text) -> Bool:\n    return g(p)\n"), "");
-    plumb(&["fix"], &dir);
-    let text = std::fs::read_to_string(dir.join("src/app/m.plumb")).unwrap();
+    agentlang(&["fix"], &dir);
+    let text = std::fs::read_to_string(dir.join("src/app/m.agentlang")).unwrap();
     assert_eq!(text.matches("effects {fs.read}").count(), 2, "{}", text);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -208,13 +208,13 @@ fn fix_writes_the_stored_form() {
         &wrap("def total(words: list[str]) -> int:\n    # count letters\n    n = 0\n    for w in words:\n        n += len(w)\n    return n\n\ntest \"t\":\n    expect total([\"ab\", \"c\"]) == 3\n"),
         "",
     );
-    let out = plumb(&["fix"], &dir);
+    let out = agentlang(&["fix"], &dir);
     assert_eq!(out["rewritten"][0]["comments_dropped_at_lines"][0], 4, "{}", out);
-    let text = std::fs::read_to_string(dir.join("src/app/m.plumb")).unwrap();
+    let text = std::fs::read_to_string(dir.join("src/app/m.agentlang")).unwrap();
     for want in ["fn total(words: List[Text]) -> Int:", "    n = 0\n", "for w in words:", "n = n + w.len()", "expect total([\"ab\", \"c\"]) == 3"] {
         assert!(text.contains(want), "missing `{}` in\n{}", want, text);
     }
-    let v = plumb(&["check", "--json", "--profile", "release"], &dir);
+    let v = agentlang(&["check", "--json", "--profile", "release"], &dir);
     let codes: Vec<&str> = v["diagnostics"].as_array().unwrap().iter().map(|d| d["code"].as_str().unwrap()).collect();
     assert!(!codes.contains(&"E-NONCANONICAL"), "{:?}", codes);
     let _ = std::fs::remove_dir_all(&dir);
@@ -363,9 +363,9 @@ fn clarifying_parens_are_canonical() {
 #[test]
 fn edit_replaces_one_item() {
     let dir = project("edit", &wrap("pub fn f(a: Int) -> Int:\n    example f(1) == 2\n    return a\n\npub fn g(a: Int) -> Int:\n    example g(1) == 1\n    return a\n"), "");
-    let show = plumb(&["edit", "show", "app.m.f"], &dir);
+    let show = agentlang(&["edit", "show", "app.m.f"], &dir);
     assert_eq!(show["from_line"], 3, "{}", show);
-    let mut c = Command::new(env!("CARGO_BIN_EXE_plumb"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_agentlang"));
     c.arg("edit").arg(&dir).arg("set").arg("app.m.f").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
     let mut child = c.spawn().unwrap();
     use std::io::Write;
@@ -376,8 +376,8 @@ fn edit_replaces_one_item() {
 }
 
 /// Run a command that replies in text, with optional stdin.
-fn plumb_text(args: &[&str], dir: &PathBuf, stdin: Option<&str>) -> String {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_plumb"));
+fn agentlang_text(args: &[&str], dir: &PathBuf, stdin: Option<&str>) -> String {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_agentlang"));
     c.arg(args[0]).arg(dir);
     for a in &args[1..] {
         c.arg(a);
@@ -401,13 +401,13 @@ const HALVE: &str = "pub fn halve(text: Text) -> Result[Int, Text]:
 #[test]
 fn probes_show_untested_behaviour_and_what_an_edit_changed() {
     let dir = project("probes", &wrap(HALVE), "");
-    let v = plumb(&["check", "--json"], &dir);
+    let v = agentlang(&["check", "--json"], &dir);
     assert_eq!(v["verdict"]["verdict"], "green", "{}", v);
     let rows = v["verdict"]["probes"][0]["rows"].as_array().unwrap().clone();
     assert!(rows.iter().any(|r| r["args"] == "\"\"" && r["result"].as_str().unwrap().starts_with("err(")), "{:?}", rows);
     assert!(rows.iter().any(|r| r["result"].as_str().unwrap().starts_with("ok(")), "{:?}", rows);
     // a new body: the reply marks every probe whose result changed
-    let out = plumb_text(&["put"], &dir, Some("halve:\n    n = int(text.trim())?\n    return ok(n // 2)\n"));
+    let out = agentlang_text(&["put"], &dir, Some("halve:\n    n = int(text.trim())?\n    return ok(n // 2)\n"));
     assert!(out.contains("verdict: green"), "{}", out);
     assert!(out.contains("(was err(\"odd\"))"), "{}", out);
     let _ = std::fs::remove_dir_all(&dir);
@@ -416,9 +416,9 @@ fn probes_show_untested_behaviour_and_what_an_edit_changed() {
 #[test]
 fn put_takes_a_body_and_keeps_the_header() {
     let dir = project("putbody", &wrap("pub fn f(a: Int) -> Int:\n    why \"twice a\"\n    example f(1) == 2\n    todo\n"), "");
-    let out = plumb_text(&["put"], &dir, Some("f:\n    example f(3) == 6\n    return a * 2\nfn helper(x: Int) -> Int:\n    return x\n"));
+    let out = agentlang_text(&["put"], &dir, Some("f:\n    example f(3) == 6\n    return a * 2\nfn helper(x: Int) -> Int:\n    return x\n"));
     assert!(out.contains("verdict: green"), "{}", out);
-    let src = std::fs::read_to_string(dir.join("src/app/m.plumb")).unwrap();
+    let src = std::fs::read_to_string(dir.join("src/app/m.agentlang")).unwrap();
     assert!(src.contains("pub fn f(a: Int) -> Int:") && src.contains("why \"twice a\""), "{}", src);
     assert!(src.contains("example f(1) == 2") && src.contains("example f(3) == 6"), "{}", src);
     assert!(src.contains("fn helper(x: Int) -> Int:"), "{}", src);
@@ -428,7 +428,7 @@ fn put_takes_a_body_and_keeps_the_header() {
 #[test]
 fn a_failed_example_comes_with_a_trace() {
     let dir = project("trace", &wrap("pub fn total(xs: List[Int]) -> Int:\n    example total([1, 2]) == 3\n    sum = 0\n    for x in xs:\n        sum = x\n    return sum\n"), "");
-    let out = plumb_text(&["check"], &dir, None);
+    let out = agentlang_text(&["check"], &dir, None);
     assert!(out.contains("verdict: red") && out.contains("total([1, 2]) returned 2, expected 3"), "{}", out);
     assert!(out.contains("trace of this example") && out.contains("for x = 2") && out.contains("return 2"), "{}", out);
     let _ = std::fs::remove_dir_all(&dir);
@@ -437,8 +437,8 @@ fn a_failed_example_comes_with_a_trace() {
 #[test]
 fn brief_is_rules_code_and_how_to_submit() {
     let dir = project("brief", &wrap("pub fn f(a: Int) -> Int:\n    example f(1) == 2\n    todo\n"), "");
-    let out = plumb_text(&["brief"], &dir, None);
-    assert!(out.contains("Plumb is typed Python") && out.contains("=== src/app/m.plumb") && out.contains("plumb put <<"), "{}", out);
+    let out = agentlang_text(&["brief"], &dir, None);
+    assert!(out.contains("Agentlang is typed Python") && out.contains("=== src/app/m.agentlang") && out.contains("agentlang put <<"), "{}", out);
     assert!(out.contains("Now: verdict: spec"), "{}", out);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -528,10 +528,10 @@ fn added_lines_are_indented_as_the_author_means() {
     // spaces counted from the addressed line, a second `+` for one level, or the indentation itself
     for (k, put) in ["@m:7+ if n >= 3:\n@m:7+     total = total - 5\n", "@m:7+ if n >= 3:\n@m:7++ total = total - 5\n", "@m:7+     if n >= 3:\n@m:7+         total = total - 5\n"].iter().enumerate() {
         let dir = project(&format!("addlines{}", k), &wrap(PRICE), "");
-        let out = plumb_text(&["put"], &dir, Some(put));
+        let out = agentlang_text(&["put"], &dir, Some(put));
         // the old example of the changed function is rewritten and listed, not an error
         assert!(out.contains("verdict: green") && out.contains("changed:") && out.contains("(was 30)"), "{}: {}", put, out);
-        let src = std::fs::read_to_string(dir.join("src/app/m.plumb")).unwrap();
+        let src = std::fs::read_to_string(dir.join("src/app/m.agentlang")).unwrap();
         assert!(src.contains("example price(3) == 25") && src.contains("    if n >= 3:\n        total = total - 5"), "{}", src);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -541,12 +541,12 @@ fn added_lines_are_indented_as_the_author_means() {
 fn examples_in_a_put_are_expectations_or_questions() {
     // an example the author sends is never rewritten
     let dir = project("sentexample", &wrap(PRICE), "");
-    let out = plumb_text(&["put"], &dir, Some("price:\n    example price(2) == 21\n"));
+    let out = agentlang_text(&["put"], &dir, Some("price:\n    example price(2) == 21\n"));
     assert!(out.contains("verdict: red") && out.contains("returned 20, expected 21"), "{}", out);
     // `== ?` is filled in, also on a line edit; an example after the code is moved to the head
-    let out = plumb_text(&["put"], &dir, Some("price:\n    total = n * 10\n    return total\n    example price(2) == ?\n@m:5 example price(4) == ?\n"));
+    let out = agentlang_text(&["put"], &dir, Some("price:\n    total = n * 10\n    return total\n    example price(2) == ?\n@m:5 example price(4) == ?\n"));
     assert!(out.contains("verdict: green") && out.contains("filled:"), "{}", out);
-    let src = std::fs::read_to_string(dir.join("src/app/m.plumb")).unwrap();
+    let src = std::fs::read_to_string(dir.join("src/app/m.agentlang")).unwrap();
     assert!(src.contains("example price(2) == 20") && src.contains("example price(4) == 40"), "{}", src);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -554,14 +554,14 @@ fn examples_in_a_put_are_expectations_or_questions() {
 #[test]
 fn a_new_signature_takes_examples_and_line_edits_together() {
     let dir = project("sigmix", &wrap(PRICE), "");
-    let out = plumb_text(&["put"], &dir, Some("price(n: Int, unit: Int) -> Int:\n    example price(2, 7) == ?\n    @m:7 total = n * unit\n"));
+    let out = agentlang_text(&["put"], &dir, Some("price(n: Int, unit: Int) -> Int:\n    example price(2, 7) == ?\n    @m:7 total = n * unit\n"));
     assert!(out.contains("verdict: green") && out.contains("filled:"), "{}", out);
-    let src = std::fs::read_to_string(dir.join("src/app/m.plumb")).unwrap();
+    let src = std::fs::read_to_string(dir.join("src/app/m.agentlang")).unwrap();
     assert!(src.contains("unit: Int") && src.contains("== 14") && src.contains("why \"price of n items\"") && !src.contains("== 30"), "{}", src);
     let _ = std::fs::remove_dir_all(&dir);
     // the header alone: old examples that no longer fit are removed and reported
     let dir = project("sigonly", &wrap(PRICE), "");
-    let out = plumb_text(&["put"], &dir, Some("price(n: Int, unit: Int) -> Int:\n    @m:7 total = n * unit\n"));
+    let out = agentlang_text(&["put"], &dir, Some("price(n: Int, unit: Int) -> Int:\n    @m:7 total = n * unit\n"));
     assert!(out.contains("removed:") && !out.contains("E-ARG"), "{}", out);
     let _ = std::fs::remove_dir_all(&dir);
 }

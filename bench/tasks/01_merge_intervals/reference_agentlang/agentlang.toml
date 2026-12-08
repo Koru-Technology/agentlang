@@ -1,0 +1,6 @@
+[project]
+name = "merge_intervals"
+agentlang = "0.1"
+
+[grants]
+main = []

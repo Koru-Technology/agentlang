@@ -1,6 +1,0 @@
-[project]
-name = "merge_intervals"
-plumb = "0.1"
-
-[grants]
-main = []

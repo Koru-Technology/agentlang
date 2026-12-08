@@ -5,7 +5,7 @@
 //! them, and prints a short table `input -> actual result`. Rows are chosen to be different from
 //! each other: new code paths first, then new kinds of result. A crash is an `E-BOUNDARY` error.
 //!
-//! The first results seen for a function are kept in `.plumb/probes.json`. Later checks mark every
+//! The first results seen for a function are kept in `.agentlang/probes.json`. Later checks mark every
 //! row whose result changed (`was ...`): the behaviour difference of an edit, without any test.
 
 use crate::ast::*;
@@ -75,7 +75,7 @@ impl Report {
         )
     }
 
-    /// The table as text, for `plumb check` and `plumb put`.
+    /// The table as text, for `agentlang check` and `agentlang put`.
     pub fn to_text(&self) -> String {
         let unprobed = if self.unprobed.is_empty() { String::new() } else { format!("no probes for {}: nothing shows what it returns. Add `example CALL == ?` lines to see results.\n", self.unprobed.join(", ")) };
         if self.fns.is_empty() {
@@ -661,13 +661,13 @@ fn diff_path<'v>(a: &Value, b: &'v Value) -> (String, &'v Value) {
 }
 
 fn state_path(root: &Path) -> std::path::PathBuf {
-    root.join(".plumb/probes.json")
+    root.join(".agentlang/probes.json")
 }
 
 /// Forget the stored results: the next check records the behaviour it sees as the baseline.
 pub fn reset(root: &Path) {
     let _ = std::fs::remove_file(state_path(root));
-    let _ = std::fs::remove_file(root.join(".plumb/touched"));
+    let _ = std::fs::remove_file(root.join(".agentlang/touched"));
 }
 
 struct Cand {
@@ -1134,7 +1134,7 @@ pub fn run(g: &Globals, modules: &[&Module], root: &Path, write_state: bool) -> 
         }
     }
     if write_state {
-        let _ = std::fs::create_dir_all(root.join(".plumb"));
+        let _ = std::fs::create_dir_all(root.join(".agentlang"));
         let _ = std::fs::write(state_path(root), serde_json::to_string(&J::Object(state)).unwrap_or_default());
     }
     report

@@ -28,7 +28,7 @@ pub fn canonical(rel: &str, text: &str, m: &Module, g: &crate::check::Globals, r
         return vec![Diag::warning(
             "W-NONCANONICAL",
             Span::new(first as u32, 1),
-            format!("not in stored form ({} region(s) differ); `plumb fix` rewrites the file into canonical, fully elaborated text", total),
+            format!("not in stored form ({} region(s) differ); `agentlang fix` rewrites the file into canonical, fully elaborated text", total),
         )
         .in_file(rel)];
     }
@@ -58,7 +58,7 @@ pub fn canonical(rel: &str, text: &str, m: &Module, g: &crate::check::Globals, r
             .expected(expected.clone())
             .fix(json!({"kind": "replace_lines", "from": from, "to": to, "text": expected}));
         if total > 4 {
-            d = d.note(format!("{} more non-canonical regions; `plumb fix` rewrites the whole file into canonical form", total - 4));
+            d = d.note(format!("{} more non-canonical regions; `agentlang fix` rewrites the whole file into canonical form", total - 4));
         }
         out.push(d);
     }
@@ -475,7 +475,7 @@ pub fn grants(modules: &[&Module], g: &Globals, man: &Manifest) -> Vec<Diag> {
                         let missing: Vec<String> = fi.effects.labels.iter().filter(|l| !granted.contains(*l)).cloned().collect();
                         if !missing.is_empty() {
                             out.push(
-                                Diag::error("E-GRANT", f.effects_span, format!("main uses effects not granted in plumb.toml: {}", missing.join(", ")))
+                                Diag::error("E-GRANT", f.effects_span, format!("main uses effects not granted in agentlang.toml: {}", missing.join(", ")))
                                     .in_file(&m.file)
                                     .symbol(path)
                                     .note("grants are a human decision: ask before adding them to [grants] main = [...]"),

@@ -1,0 +1,6 @@
+[project]
+name = "split_bill"
+agentlang = "0.1"
+
+[grants]
+main = []

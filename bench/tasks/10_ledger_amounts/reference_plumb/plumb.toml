@@ -1,6 +1,0 @@
-[project]
-name = "ledger_amounts"
-plumb = "0.1"
-
-[grants]
-main = []

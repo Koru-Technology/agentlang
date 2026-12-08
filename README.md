@@ -1,18 +1,18 @@
-# Plumb 0.3: reference checker, interpreter and agent toolchain
+# Agentlang 0.3: reference checker, interpreter and agent toolchain
 
-Plumb is a statically typed language built for LLM code generation and editing. This repository holds an implementation of the design in *Design for an LLM-Native Programming Language* (Dec 2026): a reference checker and interpreter. It also holds a benchmark that compares LLM coding agents writing Plumb with the same agents writing Python.
+Agentlang is a statically typed language built for LLM code generation and editing. This repository holds an implementation of the design in *Design for an LLM-Native Programming Language* (Dec 2026): a reference checker and interpreter. It also holds a benchmark that compares LLM coding agents writing Agentlang with the same agents writing Python.
 
-Version 0.2 changes the central bet. In 0.1, the model had to write the strict form. In 0.2 the rule is **write loose, store strict**. Source can look like typed Python. The checker resolves short names, names positional arguments, infers local types, closure signatures and effects, turns method calls into std calls, and declares a variable on its first assignment. `plumb fix` writes the fully elaborated program back to disk. The safety properties (effects, exhaustive matching, no implicit conversions, Option instead of null, contracts) are unchanged.
+Version 0.2 changes the central bet. In 0.1, the model had to write the strict form. In 0.2 the rule is **write loose, store strict**. Source can look like typed Python. The checker resolves short names, names positional arguments, infers local types, closure signatures and effects, turns method calls into std calls, and declares a variable on its first assignment. `agentlang fix` writes the fully elaborated program back to disk. The safety properties (effects, exhaustive matching, no implicit conversions, Option instead of null, contracts) are unchanged.
 
-Version 0.3 adds a second bet: **the toolchain is the interface**. An agent does not open files. `plumb brief` gives it the language rules, a reference table of the project and the edit protocol in one reply; `plumb put` writes, checks and reports in one call. The reply to a put is built for a reader that reads everything and forgets nothing: actual results on inputs nobody tested, what the edit changed, the source of everything the edit broke, and an address for every line that needs fixing. None of this is aimed at people. See "What changed in 0.3".
+Version 0.3 adds a second bet: **the toolchain is the interface**. An agent does not open files. `agentlang brief` gives it the language rules, a reference table of the project and the edit protocol in one reply; `agentlang put` writes, checks and reports in one call. The reply to a put is built for a reader that reads everything and forgets nothing: actual results on inputs nobody tested, what the edit changed, the source of everything the edit broke, and an address for every line that needs fixing. None of this is aimed at people. See "What changed in 0.3".
 
-- `src/`: the `plumb` toolchain (Rust, about 11k lines; dependencies are serde_json and toml only).
-- `docs/PLUMB.md`: a longer guide to the language. Agents no longer get it: `plumb brief` prints the rules they need (about 600 words).
+- `src/`: the `agentlang` toolchain (Rust, about 11k lines; dependencies are serde_json and toml only).
+- `docs/AGENTLANG.md`: a longer guide to the language. Agents no longer get it: `agentlang brief` prints the rules they need (about 600 words).
 - `examples/geo`: the spec's worked examples.
 - `tests/golden.rs`: one regression case per rule (`cargo test`).
 - `bench/`: the single-file task suite (`tasks/`), the multi-file tier (`multi/`: a ten-module project in both languages and five change tasks), the harness (`harness/run_bench.py`, `analyze.py`) and results (`results/*.jsonl`).
 
-Build with `cargo build --release`. The binary is `target/release/plumb`.
+Build with `cargo build --release`. The binary is `target/release/agentlang`.
 
 ## Pipeline
 
@@ -22,20 +22,20 @@ Build with `cargo build --release`. The binary is `target/release/plumb`.
 
 | Command | What it does |
 | --- | --- |
-| `plumb brief [WORD...]` | Everything an agent needs to start. The rules that differ from Python, the std method lists, and how to submit. For a small project the code itself; for a large one a map: every item with its line, the functions that call it, where each enum is matched and where each record is built. With words from the task (function, type or module names, or any word), the numbered source of what they name is printed too, followed by the bodies of what that reaches (callers of a named function, functions that match on a named enum or build a named record, and callees when the words do not already name the functions). The map is then focused: in full only what the printed source uses, everything else by name. Also records the current behaviour as the baseline for later probe tables. `brief --write FILE` writes the brief to an agent context file that every later put keeps current. |
-| `plumb put [--accept] [FILE]` | Writes and checks in one call; text on stdin, or from FILE (which is then removed). Forms: `name:` plus body lines replaces a body and keeps the header; a whole `fn`/`type`/`enum`/`const` is added or replaced where it lives (a new item goes next to the nearest existing item in the put, or under a `module NAME` line); `fn.case PATTERN: stmt` adds or replaces an arm of a match; `@module:LINE text` replaces one line, `@module:LINE+ text` adds lines after it, `@module:LINE` deletes it; `name(params) -> T:` without `fn` is a new signature for an existing function, with the example lines and `@` lines that change under it. `example CALL == ?` is filled in with what the call returns. The indentation of added lines is read as written (counted from the addressed line, or absolute, or one level per extra `+`), and when that does not parse the other readings are tried. An item with a syntax error is left out and reported while the rest is written. Old examples of the functions in the put that now give another result are rewritten and listed as was / now; examples sent in the put are never rewritten (`--accept` rewrites those too); old examples that no longer fit a changed signature are removed and listed. The reply is the verdict, the probe table, and the numbered source of every function the change broke. |
-| `plumb show NAME...` | Numbered source of functions, types or whole modules, followed by the signatures and constant values of what they use. |
-| `plumb accept [NAME...]` | Rewrites failed `example CALL == VALUE` lines to the current result and lists each change. |
-| `plumb check [DIR] [--profile release]` | Names, types, effects, taint, limits and hygiene. It then runs every example, test and property (100 generated cases), runs the probes, and in the release profile samples a few mutants per function. In the dev profile, hygiene findings (non-canonical form, unused code, casing, coverage, missing contracts) are warnings. In `release` they are errors. |
-| `plumb fix` | Rewrites files into the stored form: qualified names, named arguments, explicit types and effects. It reports any `#` comment lines it dropped. |
-| `plumb edit show\|set\|remove PATH`, `plumb edit add MODULE` | Item-level edits by name. New text comes on stdin. The edited file must parse, or nothing is written. A check runs after each edit. |
-| `plumb ask std PREFIX \| signature P \| module P \| callers P \| search W \| similar P \| manifest` | Query service. `ask std` lines include a usage form (`text.split(sep)`). |
-| `plumb eval --expr E \| --call P --args JSON \| --cases FILE` | Evaluates code with test fakes. `--cases` is the protocol the benchmark uses. |
-| `plumb run [-- ARGS]` | Runs `main` with only the capabilities granted in `plumb.toml`. |
-| `plumb verify [--max-mutants N]` | Slow tier: 1,000 cases per property plus full mutation testing. |
-| `plumb review` | Review view: signatures, contracts, overrides, and the verdict. |
-| `plumb grammar [--gbnf]` | Grammar summary, or a GBNF grammar for constrained decoding with blocks unrolled to depth 6. |
-| `plumb new DIR NAME` | Creates a project scaffold. |
+| `agentlang brief [WORD...]` | Everything an agent needs to start. The rules that differ from Python, the std method lists, and how to submit. For a small project the code itself; for a large one a map: every item with its line, the functions that call it, where each enum is matched and where each record is built. With words from the task (function, type or module names, or any word), the numbered source of what they name is printed too, followed by the bodies of what that reaches (callers of a named function, functions that match on a named enum or build a named record, and callees when the words do not already name the functions). The map is then focused: in full only what the printed source uses, everything else by name. Also records the current behaviour as the baseline for later probe tables. `brief --write FILE` writes the brief to an agent context file that every later put keeps current. |
+| `agentlang put [--accept] [FILE]` | Writes and checks in one call; text on stdin, or from FILE (which is then removed). Forms: `name:` plus body lines replaces a body and keeps the header; a whole `fn`/`type`/`enum`/`const` is added or replaced where it lives (a new item goes next to the nearest existing item in the put, or under a `module NAME` line); `fn.case PATTERN: stmt` adds or replaces an arm of a match; `@module:LINE text` replaces one line, `@module:LINE+ text` adds lines after it, `@module:LINE` deletes it; `name(params) -> T:` without `fn` is a new signature for an existing function, with the example lines and `@` lines that change under it. `example CALL == ?` is filled in with what the call returns. The indentation of added lines is read as written (counted from the addressed line, or absolute, or one level per extra `+`), and when that does not parse the other readings are tried. An item with a syntax error is left out and reported while the rest is written. Old examples of the functions in the put that now give another result are rewritten and listed as was / now; examples sent in the put are never rewritten (`--accept` rewrites those too); old examples that no longer fit a changed signature are removed and listed. The reply is the verdict, the probe table, and the numbered source of every function the change broke. |
+| `agentlang show NAME...` | Numbered source of functions, types or whole modules, followed by the signatures and constant values of what they use. |
+| `agentlang accept [NAME...]` | Rewrites failed `example CALL == VALUE` lines to the current result and lists each change. |
+| `agentlang check [DIR] [--profile release]` | Names, types, effects, taint, limits and hygiene. It then runs every example, test and property (100 generated cases), runs the probes, and in the release profile samples a few mutants per function. In the dev profile, hygiene findings (non-canonical form, unused code, casing, coverage, missing contracts) are warnings. In `release` they are errors. |
+| `agentlang fix` | Rewrites files into the stored form: qualified names, named arguments, explicit types and effects. It reports any `#` comment lines it dropped. |
+| `agentlang edit show\|set\|remove PATH`, `agentlang edit add MODULE` | Item-level edits by name. New text comes on stdin. The edited file must parse, or nothing is written. A check runs after each edit. |
+| `agentlang ask std PREFIX \| signature P \| module P \| callers P \| search W \| similar P \| manifest` | Query service. `ask std` lines include a usage form (`text.split(sep)`). |
+| `agentlang eval --expr E \| --call P --args JSON \| --cases FILE` | Evaluates code with test fakes. `--cases` is the protocol the benchmark uses. |
+| `agentlang run [-- ARGS]` | Runs `main` with only the capabilities granted in `agentlang.toml`. |
+| `agentlang verify [--max-mutants N]` | Slow tier: 1,000 cases per property plus full mutation testing. |
+| `agentlang review` | Review view: signatures, contracts, overrides, and the verdict. |
+| `agentlang grammar [--gbnf]` | Grammar summary, or a GBNF grammar for constrained decoding with blocks unrolled to depth 6. |
+| `agentlang new DIR NAME` | Creates a project scaffold. |
 
 ## What changed in 0.3
 
@@ -48,9 +48,9 @@ These are the features aimed at a model rather than a person.
 5. **Silent repairs with a notice.** An Option used as its value is stored as `.unwrap()` (`W-AUTO-UNWRAP`); `case _:` on an enum is stored as one arm per remaining variant; names from other modules resolve without imports.
 6. **Reference table and `show`.** Lookup by name, not by file: who calls what, where an enum is matched, what a function uses.
 7. **Ripple edits.** A change that breaks other functions returns their numbered source in the same reply. A fix is one `@module:LINE` line or one `fn.case` line.
-8. **Accepting intended changes.** Old examples of the functions a put changes are rewritten to the new results and listed as was / now, so the model confirms a list instead of retyping expectations. `plumb accept` does the same for functions the put did not send.
+8. **Accepting intended changes.** Old examples of the functions a put changes are rewritten to the new results and listed as was / now, so the model confirms a list instead of retyping expectations. `agentlang accept` does the same for functions the put did not send.
 9. **No visibility errors.** `pub` is accepted and decides nothing.
-10. **Task-aware brief.** `plumb brief WORD...` answers with the rules, the map and the source the task is about in one call.
+10. **Task-aware brief.** `agentlang brief WORD...` answers with the rules, the map and the source the task is about in one call.
 11. **Forgiving edits.** A put is read the way models write it: example lines after the code, several `@module:LINE+` lines with relative or absolute indentation, a new signature mixed with line edits, new helpers without a `module` line. What can be decided from the project is decided, and the reply says what was done.
 12. **Branch-assigned variables.** A variable first assigned in every branch of an `if`/`else` or `match` exists after it. One assigned only inside a loop or a lone `if` gets an error that says to give it a value before the block.
 13. **Map literals with brackets.** `["a": 1, "b": 2]` (empty: `{}`), because agent shells refuse heredocs that contain `{"`.
@@ -62,7 +62,7 @@ These are the features aimed at a model rather than a person.
 3. **Teaching in the diagnostics:** each diagnostic code carries a one-line `learn` rule with an example. The guide shrank from about 2,000 words to about 1,100.
 4. **Blocking split:** only correctness blocks in dev, which means syntax, types, effects, failing examples and tests, and boundary crashes. Hygiene blocks in `release`.
 5. **Bug finding without being asked:** boundary inputs (`""`, `"1."`, `0`, `-1`, `[]`, `none`, …) run against every public pure function. A crash or a violated `ensures` is `E-BOUNDARY`, reported with the input. The check also runs a mutation sample (`W-MUTANT-SURVIVED`) and an `E-NO-CONTRACT` nudge toward `ensures` lines.
-6. **Item-level editing and constrained decoding:** `plumb edit` and `plumb grammar --gbnf`. The GBNF output has been checked for undefined rules, but not yet against llama.cpp.
+6. **Item-level editing and constrained decoding:** `agentlang edit` and `agentlang grammar --gbnf`. The GBNF output has been checked for undefined rules, but not yet against llama.cpp.
 
 ## Design-solution status
 

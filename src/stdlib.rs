@@ -1,6 +1,6 @@
-//! The standard library surface: types (written in Plumb) and native function signatures.
+//! The standard library surface: types (written in Agentlang) and native function signatures.
 
-/// Std types, in Plumb syntax. Parsed by the normal parser and registered as std items.
+/// Std types, in Agentlang syntax. Parsed by the normal parser and registered as std items.
 pub const STD_TYPES: &[(&str, &str)] = &[
     (
         "std.option",

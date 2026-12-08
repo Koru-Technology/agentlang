@@ -1,4 +1,4 @@
-//! `plumb check`: the full per-edit pipeline, verdict objects and the last-green snapshot.
+//! `agentlang check`: the full per-edit pipeline, verdict objects and the last-green snapshot.
 
 use crate::ast::*;
 use crate::check::{self, CheckOutput, Globals};
@@ -76,7 +76,7 @@ pub fn analyze(root: &Path) -> Result<Analysis, Diag> {
         out = check::check_project(&g, &mods);
     }
     drop(mods);
-    // 3. elaborate: the program that runs (and that `plumb fix` writes) is the strict one
+    // 3. elaborate: the program that runs (and that `agentlang fix` writes) is the strict one
     for f in project.files.iter_mut() {
         if let Some(m) = f.module.as_mut() {
             crate::elaborate::apply_module(m, &out.elab);
@@ -88,7 +88,7 @@ pub fn analyze(root: &Path) -> Result<Analysis, Diag> {
         .files
         .iter()
         .filter(|f| project.diags.iter().any(|d| d.file == f.rel && d.severity == Severity::Error))
-        .map(|f| f.rel.trim_start_matches("src/").trim_end_matches(".plumb").replace('/', "."))
+        .map(|f| f.rel.trim_start_matches("src/").trim_end_matches(".agentlang").replace('/', "."))
         .collect();
     let mut diags: Vec<Diag> = project.diags.clone();
     for d in gdiags.iter().chain(out.diags.iter()) {
@@ -389,7 +389,7 @@ pub fn tree_hash(p: &Project) -> String {
 }
 
 pub fn load_snapshot(root: &Path) -> Option<J> {
-    let t = std::fs::read_to_string(root.join(".plumb/last_green.json")).ok()?;
+    let t = std::fs::read_to_string(root.join(".agentlang/last_green.json")).ok()?;
     serde_json::from_str(&t).ok()
 }
 
@@ -466,7 +466,7 @@ pub fn run_check(root: &Path, release: bool) -> Result<CheckResult, Diag> {
         }
     }
 
-    // rule ablations from plumb.toml [rules] off = [...]
+    // rule ablations from agentlang.toml [rules] off = [...]
     let off = &a.project.manifest.rules_off;
     diags.retain(|d| !off.iter().any(|o| o == d.code));
 
@@ -561,9 +561,9 @@ pub fn run_check(root: &Path, release: bool) -> Result<CheckResult, Diag> {
         "probes": probes.to_json(),
     });
     if verdict == "green" {
-        let _ = std::fs::create_dir_all(a.project.root.join(".plumb"));
+        let _ = std::fs::create_dir_all(a.project.root.join(".agentlang"));
         let snap = json!({"tree_hash": th, "items": hashes});
-        let _ = std::fs::write(a.project.root.join(".plumb/last_green.json"), serde_json::to_string_pretty(&snap).unwrap());
+        let _ = std::fs::write(a.project.root.join(".agentlang/last_green.json"), serde_json::to_string_pretty(&snap).unwrap());
     }
     Ok(CheckResult { verdict: v, diags, probes })
 }
@@ -634,12 +634,12 @@ fn mutation_sample(a: &Analysis, mods: &[&Module], started: std::time::Instant) 
     out
 }
 
-/// `plumb verify`: the slow tier. Properties with 1000 cases, then mutation testing.
+/// `agentlang verify`: the slow tier. Properties with 1000 cases, then mutation testing.
 pub fn run_verify(root: &Path, max_mutants: usize) -> Result<J, Diag> {
     let started = std::time::Instant::now();
     let a = analyze(root)?;
     if a.blocking() {
-        return Ok(json!({"verdict": "red", "error": "the program has errors; run `plumb check` first"}));
+        return Ok(json!({"verdict": "red", "error": "the program has errors; run `agentlang check` first"}));
     }
     let (diags, stats, _) = run_tests(&a, 1000);
     if !diags.is_empty() {
@@ -690,7 +690,7 @@ pub fn run_verify(root: &Path, max_mutants: usize) -> Result<J, Diag> {
     }))
 }
 
-/// `plumb accept`: rewrite failed `example CALL == EXPECTED` lines to what the call returns now.
+/// `agentlang accept`: rewrite failed `example CALL == EXPECTED` lines to what the call returns now.
 /// For an intended change of behaviour: the reply lists every rewritten example with its old
 /// expectation, so the author confirms the new results instead of retyping them. `only` limits
 /// it to functions with these names. Returns the list lines.

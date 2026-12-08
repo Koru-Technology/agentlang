@@ -1,8 +1,8 @@
 [package]
-name = "plumb"
+name = "agentlang"
 version = "0.1.0"
 edition = "2021"
-description = "Reference checker and interpreter for Plumb, an LLM-native programming language"
+description = "Reference checker and interpreter for Agentlang, an LLM-native programming language"
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }

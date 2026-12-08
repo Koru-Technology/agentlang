@@ -1,6 +1,0 @@
-[project]
-name = "top_words"
-plumb = "0.1"
-
-[grants]
-main = []

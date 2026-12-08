@@ -98,7 +98,7 @@ pub struct ItemFacts {
 }
 
 /// Loose source made strict: what the checker inferred, applied by `elaborate` before the program
-/// runs and written back to the file by `plumb fix`. Keys are expression ids.
+/// runs and written back to the file by `agentlang fix`. Keys are expression ids.
 #[derive(Default, Clone, Debug)]
 pub struct Elaboration {
     /// whole-expression replacements: methods, builtins, positional arguments, indexing, `+` on Text
@@ -292,7 +292,7 @@ pub fn resolve_type(g: &Globals, t: &TypeExpr, sc: &TypeScope, evars: &[String])
                     }
                     let mut d = Diag::error("E-TYPE-UNKNOWN", *span, format!("unknown type `{}`", p)).found(p.to_string());
                     if let Some(h) = foreign_type_hint(p) {
-                        d = d.note(format!("`{}` is not a Plumb type; write {}", p, h)).replace_fix(h.to_string());
+                        d = d.note(format!("`{}` is not a Agentlang type; write {}", p, h)).replace_fix(h.to_string());
                     } else {
                         let mut cands = g.type_names();
                         cands.extend(PRIMITIVES.iter().map(|s| s.to_string()));
@@ -1320,7 +1320,7 @@ impl<'g> Cx<'g> {
             }
             let mut d = Diag::error("E-NAME-UNKNOWN", span, format!("unknown name `{}`", n)).found(n.clone());
             if let Some(h) = foreign_value_hint(n) {
-                d = d.note(format!("`{}` is not Plumb; use {}", n, h));
+                d = d.note(format!("`{}` is not Agentlang; use {}", n, h));
                 self.report(d);
                 return;
             }
@@ -1353,7 +1353,7 @@ impl<'g> Cx<'g> {
         }
         let module = segs[..segs.len() - 1].join(".");
         if module.starts_with("std.") || module == "std" {
-            d = d.note(format!("list the API with `plumb ask std {}`", module));
+            d = d.note(format!("list the API with `agentlang ask std {}`", module));
         }
         self.report(d);
     }
@@ -1623,7 +1623,7 @@ impl<'g> Cx<'g> {
         }
         if let Some(r) = self.g.records.get(&full).cloned() {
             if r.opaque {
-                self.report(Diag::error("E-OPAQUE", span, format!("{} cannot be constructed directly; see `plumb ask std {}`", full, r.module)));
+                self.report(Diag::error("E-OPAQUE", span, format!("{} cannot be constructed directly; see `agentlang ask std {}`", full, r.module)));
                 return Ty::Error;
             }
             if !self.visible(&r.module, r.public) {
@@ -1738,7 +1738,7 @@ impl<'g> Cx<'g> {
                 let near = nearest(m, avail.iter(), 2);
                 let mut d = Diag::error("E-METHOD-UNKNOWN", span, format!("{} has no function `{}`", rt.show(), m));
                 if let Some(md) = &module {
-                    d = d.note(format!("functions for {}: {} (see `plumb ask {}`)", rt.show(), avail.join(", "), md));
+                    d = d.note(format!("functions for {}: {} (see `agentlang ask {}`)", rt.show(), avail.join(", "), md));
                 }
                 if !near.is_empty() {
                     d = d.replace_fix(near[0].clone());
@@ -2607,7 +2607,7 @@ pub fn method_hint(t: &Ty, m: &str, recv: &str) -> Option<String> {
         }
         return Some(format!("use {}({}: {}, ...)", path, arg, recv).replace(", ...)", if stdlib::find(&path).map(|f| f.sig.matches(':').count() <= 1).unwrap_or(false) { ")" } else { ", ...)" }));
     }
-    Some(format!("there are no methods; see `plumb ask std {}` for the functions on this type", module))
+    Some(format!("there are no methods; see `agentlang ask std {}` for the functions on this type", module))
 }
 
 /// The std module (or project module) whose functions take values of this type.
@@ -3139,7 +3139,7 @@ pub fn collect_type_refs(t: &TypeExpr, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Check a standalone expression (for `plumb eval --expr`), with every effect allowed.
+/// Check a standalone expression (for `agentlang eval --expr`), with every effect allowed.
 pub fn check_standalone_expr(g: &Globals, e: &Expr) -> (Ty, Vec<Diag>) {
     let mut cx = Cx::new(g, "<eval>", "<eval>", "<eval>");
     cx.mode = Mode::Test;

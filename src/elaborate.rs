@@ -1,5 +1,5 @@
 //! Apply the checker's elaboration to the AST: the loose source becomes the strict program that
-//! runs, and the text `plumb fix` writes back (fully qualified names, named arguments, explicit
+//! runs, and the text `agentlang fix` writes back (fully qualified names, named arguments, explicit
 //! types and effects, `++`, `let` for never-reassigned locals).
 
 use crate::ast::*;

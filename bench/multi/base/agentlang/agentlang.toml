@@ -1,0 +1,6 @@
+[project]
+name = "shop"
+agentlang = "0.2"
+
+[grants]
+main = ["log"]

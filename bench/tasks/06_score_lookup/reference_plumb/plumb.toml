@@ -1,6 +1,0 @@
-[project]
-name = "score_lookup"
-plumb = "0.1"
-
-[grants]
-main = []

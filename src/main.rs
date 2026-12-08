@@ -26,29 +26,29 @@ use diag::Diag;
 use serde_json::{json, Value as J};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "plumb 0.2 — reference checker and interpreter for the Plumb language
+const USAGE: &str = "agentlang 0.2 — reference checker and interpreter for the Agentlang language
 
 USAGE
-  plumb check [DIR] [--profile dev|release] [--all]   check the project; prints a verdict and JSON diagnostics
-  plumb fix [DIR]                                     rewrite loose source into the stored form (qualified, named, typed)
-  plumb run [DIR] [--entry PATH] [-- ARGS...]         run main with the capabilities granted in plumb.toml
-  plumb eval [DIR] --expr EXPR                        evaluate one expression (all effects allowed, test fakes)
-  plumb eval [DIR] --call PATH --args JSON            call a function with JSON arguments
-  plumb eval [DIR] --cases FILE --module PATH         run a JSON case file ({\"cases\":[{\"function\",\"args\"}]})
-  plumb ask [DIR] std [PREFIX]                        list std functions and types (exact signatures)
-  plumb ask [DIR] signature PATH                      signature, effects and doc of a function or type
-  plumb ask [DIR] module PATH                         every item of a module, without bodies
-  plumb ask [DIR] callers PATH                        items that reference PATH
-  plumb ask [DIR] search WORDS                        search names and docs (project and std)
-  plumb ask [DIR] similar PATH                        functions most similar to PATH (duplicate check)
-  plumb ask [DIR] manifest                            conventions, glossary, grants and decisions
-  plumb verify [DIR] [--max-mutants N]                slow tier: 1000-case properties and mutation testing
-  plumb review [DIR]                                  human review view: changes, effects, overrides, trust points
-  plumb put [DIR] [MODULE] < items                    replace/add whole items (by name) from stdin, then check
-  plumb edit [DIR] show|set|remove PATH               show / replace (stdin) / delete one item by name
-  plumb edit [DIR] add MODULE                         append the item(s) on stdin to a module
-  plumb grammar [--gbnf]                              the grammar summary (or a GBNF grammar for constrained decoding)
-  plumb new DIR NAME                                  create a project
+  agentlang check [DIR] [--profile dev|release] [--all]   check the project; prints a verdict and JSON diagnostics
+  agentlang fix [DIR]                                     rewrite loose source into the stored form (qualified, named, typed)
+  agentlang run [DIR] [--entry PATH] [-- ARGS...]         run main with the capabilities granted in agentlang.toml
+  agentlang eval [DIR] --expr EXPR                        evaluate one expression (all effects allowed, test fakes)
+  agentlang eval [DIR] --call PATH --args JSON            call a function with JSON arguments
+  agentlang eval [DIR] --cases FILE --module PATH         run a JSON case file ({\"cases\":[{\"function\",\"args\"}]})
+  agentlang ask [DIR] std [PREFIX]                        list std functions and types (exact signatures)
+  agentlang ask [DIR] signature PATH                      signature, effects and doc of a function or type
+  agentlang ask [DIR] module PATH                         every item of a module, without bodies
+  agentlang ask [DIR] callers PATH                        items that reference PATH
+  agentlang ask [DIR] search WORDS                        search names and docs (project and std)
+  agentlang ask [DIR] similar PATH                        functions most similar to PATH (duplicate check)
+  agentlang ask [DIR] manifest                            conventions, glossary, grants and decisions
+  agentlang verify [DIR] [--max-mutants N]                slow tier: 1000-case properties and mutation testing
+  agentlang review [DIR]                                  human review view: changes, effects, overrides, trust points
+  agentlang put [DIR] [MODULE] < items                    replace/add whole items (by name) from stdin, then check
+  agentlang edit [DIR] show|set|remove PATH               show / replace (stdin) / delete one item by name
+  agentlang edit [DIR] add MODULE                         append the item(s) on stdin to a module
+  agentlang grammar [--gbnf]                              the grammar summary (or a GBNF grammar for constrained decoding)
+  agentlang new DIR NAME                                  create a project
 
 DIR defaults to the current directory (any folder inside a project works).";
 
@@ -58,7 +58,7 @@ extern "C" {
 }
 
 fn main() {
-    // `plumb ... | head` closes the pipe early: end quietly, as other tools do (SIGPIPE default)
+    // `agentlang ... | head` closes the pipe early: end quietly, as other tools do (SIGPIPE default)
     #[cfg(unix)]
     unsafe {
         signal(13, 0);
@@ -83,12 +83,12 @@ fn split_dir(args: &[String]) -> (PathBuf, Vec<String>) {
 }
 
 fn context_text(brief: &str) -> String {
-    format!("This project is written in Plumb, a language built for coding agents. Work through the `plumb` command, not by editing files. What follows is the output of `plumb brief`, kept current by the toolchain: you do not need to run it.\n\n{}\n", brief.trim_end())
+    format!("This project is written in Agentlang, a language built for coding agents. Work through the `agentlang` command, not by editing files. What follows is the output of `agentlang brief`, kept current by the toolchain: you do not need to run it.\n\n{}\n", brief.trim_end())
 }
 
 /// Rewrite the agent context file, if the project has one, after the code changed.
 fn refresh_context(root: &Path) {
-    if let Ok(file) = std::fs::read_to_string(root.join(".plumb/context_file")) {
+    if let Ok(file) = std::fs::read_to_string(root.join(".agentlang/context_file")) {
         if let Ok(t) = brief::text(root, &[]) {
             let _ = std::fs::write(root.join(file.trim()), context_text(&t));
         }
@@ -105,7 +105,7 @@ fn root_or_exit(dir: &Path) -> Result<PathBuf, i32> {
             Ok(r)
         }
         None => {
-            print_json(&json!({"error": "no plumb.toml found in this folder or its parents", "fix": "create a project with `plumb new DIR NAME`"}));
+            print_json(&json!({"error": "no agentlang.toml found in this folder or its parents", "fix": "create a project with `agentlang new DIR NAME`"}));
             Err(2)
         }
     }
@@ -173,7 +173,7 @@ fn real_main() -> i32 {
                 Err(c) => return c,
             };
             let mut input = String::new();
-            // `plumb put FILE`: the text comes from a file, which is removed (for when a shell
+            // `agentlang put FILE`: the text comes from a file, which is removed (for when a shell
             // refuses the heredoc); otherwise from stdin
             let mut module_arg = rest2.iter().find(|a| !a.starts_with('-')).cloned();
             match module_arg.as_ref().map(std::path::PathBuf::from).filter(|p| p.is_file()) {
@@ -222,14 +222,14 @@ fn real_main() -> i32 {
                     let all = rest2.iter().any(|a| a == "--accept");
                     // everything put since the brief counts: a function sent in an earlier, red
                     // put has its old examples compared now
-                    let touched_file = root.join(".plumb/touched");
+                    let touched_file = root.join(".agentlang/touched");
                     let mut touched: Vec<String> = std::fs::read_to_string(&touched_file).unwrap_or_default().lines().map(|l| l.to_string()).collect();
                     for i in &done.items {
                         if !touched.contains(i) {
                             touched.push(i.clone());
                         }
                     }
-                    let _ = std::fs::create_dir_all(root.join(".plumb"));
+                    let _ = std::fs::create_dir_all(root.join(".agentlang"));
                     let _ = std::fs::write(&touched_file, touched.join("\n"));
                     if let Ok(notes) = driver::accept_examples(&root, Some(&touched), if all { &[] } else { &sent }) {
                         if !notes.is_empty() {
@@ -249,7 +249,7 @@ fn real_main() -> i32 {
                             // every error is an example of a function this put changed: say the short way out
                             let errs: Vec<&Diag> = r.diags.iter().filter(|d| d.severity == diag::Severity::Error).collect();
                             if !errs.is_empty() && errs.iter().all(|d| d.code == "E-EXAMPLE-FAILED" && d.symbol.as_ref().map(|s| done.items.contains(s)).unwrap_or(false)) {
-                                println!("Every error here is an example whose expected value differs from what the code returns. If the returned values are what the task wants, run `plumb accept`; do not resend the code.");
+                                println!("Every error here is an example whose expected value differs from what the code returns. If the returned values are what the task wants, run `agentlang accept`; do not resend the code.");
                             }
                             if r.verdict["verdict"] == "red" { 1 } else { 0 }
                         }
@@ -319,8 +319,8 @@ fn real_main() -> i32 {
                     Ok(t) => {
                         probe::reset(&root);
                         let _ = driver::run_check(&root, false);
-                        let _ = std::fs::create_dir_all(root.join(".plumb"));
-                        let _ = std::fs::write(root.join(".plumb/context_file"), &file);
+                        let _ = std::fs::create_dir_all(root.join(".agentlang"));
+                        let _ = std::fs::write(root.join(".agentlang/context_file"), &file);
                         match std::fs::write(root.join(&file), context_text(&t)) {
                             Ok(_) => {
                                 println!("wrote {}", file);
@@ -338,7 +338,7 @@ fn real_main() -> i32 {
                     }
                 };
             }
-            // `plumb brief WORD...`: the words say what the task is about; their source is printed too
+            // `agentlang brief WORD...`: the words say what the task is about; their source is printed too
             let words: Vec<String> = flags.iter().filter(|a| !a.starts_with('-')).cloned().collect();
             match brief::text(&root, &words) {
                 Ok(t) => {
@@ -367,7 +367,7 @@ fn real_main() -> i32 {
         }
         other => {
             let all = ["check", "fix", "run", "eval", "ask", "review", "verify", "grammar", "new", "edit", "put", "brief"].iter().map(|s| s.to_string()).collect::<Vec<_>>();
-            print_json(&json!({"error": format!("unknown command `{}`", other), "did_you_mean": diag::nearest(other, all.iter(), 2), "usage": "plumb help"}));
+            print_json(&json!({"error": format!("unknown command `{}`", other), "did_you_mean": diag::nearest(other, all.iter(), 2), "usage": "agentlang help"}));
             2
         }
     }
@@ -472,7 +472,7 @@ fn enclosing_fn(d: &Diag) -> Option<String> {
 fn text_diag(d: &Diag, learned: &mut std::collections::HashSet<&'static str>) -> String {
     let mut s = format!("{}:{}:{} {} {}", d.file, d.span.line, d.span.col, d.code, d.message);
     // the line itself, under the address that edits it: `@module:LINE new text` in a put
-    if d.span.line > 0 && d.file.ends_with(".plumb") {
+    if d.span.line > 0 && d.file.ends_with(".agentlang") {
         if let Some(root) = ROOT.get() {
             if let Ok(t) = std::fs::read_to_string(root.join(&d.file)) {
                 let module = t.lines().next().and_then(|l| l.strip_prefix("module ")).map(|m| m.trim().rsplit('.').next().unwrap_or("").to_string()).unwrap_or_default();
@@ -547,7 +547,7 @@ fn text_report(r: &driver::CheckResult, show_all: bool) -> String {
         out.push('\n');
     }
     if errors.len() > limit {
-        out.push_str(&format!("... {} more errors (plumb check --all)\n", errors.len() - limit));
+        out.push_str(&format!("... {} more errors (agentlang check --all)\n", errors.len() - limit));
     }
     let shown: Vec<&&Diag> = warnings.iter().filter(|d| show_all || likely_bug(d.code)).collect();
     for d in &shown {
@@ -656,12 +656,12 @@ fn cmd_fix(args: Vec<String>) -> i32 {
         let m = match &f.module {
             Some(m) => m,
             None => {
-                skipped.push(json!({"file": f.rel, "reason": "does not parse; fix the syntax error first (see plumb check)"}));
+                skipped.push(json!({"file": f.rel, "reason": "does not parse; fix the syntax error first (see agentlang check)"}));
                 continue;
             }
         };
         if let Some(d) = a.diags.iter().chain(a.project.diags.iter()).find(|d| d.file == f.rel && d.severity == diag::Severity::Error && check::is_blocking(d.code)) {
-            skipped.push(json!({"file": f.rel, "reason": format!("has errors ({} at line {}); fix them first (see plumb check)", d.code, d.span.line)}));
+            skipped.push(json!({"file": f.rel, "reason": format!("has errors ({} at line {}); fix them first (see agentlang check)", d.code, d.span.line)}));
             continue;
         }
         let canon = printer::Printer::module(&abbreviate::abbreviate_module(m, &a.g));
@@ -678,7 +678,7 @@ fn cmd_fix(args: Vec<String>) -> i32 {
             }
         }
     }
-    print_json(&json!({"rewritten": changed, "skipped": skipped, "next": "run `plumb check`"}));
+    print_json(&json!({"rewritten": changed, "skipped": skipped, "next": "run `agentlang check`"}));
     0
 }
 
@@ -703,7 +703,7 @@ fn cmd_run(args: Vec<String>) -> i32 {
     };
     if a.blocking() {
         let ds: Vec<J> = a.diags.iter().filter(|d| d.severity == diag::Severity::Error).take(5).map(|d| d.to_json()).collect();
-        print_json(&json!({"error": "the program has errors; run `plumb check`", "diagnostics": ds}));
+        print_json(&json!({"error": "the program has errors; run `agentlang check`", "diagnostics": ds}));
         return 1;
     }
     let entry = flag(&own, "--entry").unwrap_or_else(|| {
@@ -753,7 +753,7 @@ fn cmd_eval(args: Vec<String>) -> i32 {
     };
     if a.blocking() {
         let ds: Vec<J> = a.diags.iter().filter(|d| d.severity == diag::Severity::Error && check::is_blocking(d.code)).take(5).map(|d| d.to_json()).collect();
-        print_json(&json!({"compile_error": "the program has errors; run `plumb check`", "diagnostics": ds}));
+        print_json(&json!({"compile_error": "the program has errors; run `agentlang check`", "diagnostics": ds}));
         return 1;
     }
     let mut it = a.interp(interp::Caps { test_mode: true, granted: None });
@@ -797,7 +797,7 @@ fn cmd_eval(args: Vec<String>) -> i32 {
         it.fuel = 50_000_000;
         return match driver::value_of_call(&a, &mut it, &path, &args_j) {
             Ok(v) => {
-                print_json(&json!({"value": v.to_json(), "plumb": v.show()}));
+                print_json(&json!({"value": v.to_json(), "agentlang": v.show()}));
                 0
             }
             Err(e) => {
@@ -874,7 +874,7 @@ fn cmd_ask(args: Vec<String>) -> i32 {
     let (dir, rest) = split_dir(&args);
     let mut q = rest.first().cloned().unwrap_or_default();
     let mut arg = rest.get(1..).map(|x| x.join(" ")).unwrap_or_default();
-    // a bare path is a query too: `plumb ask std.map` lists std.map; `plumb ask app.x.f` is a signature
+    // a bare path is a query too: `agentlang ask std.map` lists std.map; `agentlang ask app.x.f` is a signature
     const QUERIES: [&str; 8] = ["std", "signature", "module", "callers", "effects", "search", "similar", "manifest"];
     if !QUERIES.contains(&q.as_str()) && q.contains('.') && arg.is_empty() {
         arg = q.clone();
@@ -921,7 +921,7 @@ fn cmd_ask(args: Vec<String>) -> i32 {
             }
             print_json(&json!({"types": types, "constants": consts, "functions": lines, "notes": [
                 "method form works on the first parameter: items.len(), text.split(\",\"); so do full calls: std.list.len(xs: items)",
-                "positional arguments are fine; `plumb fix` stores them named",
+                "positional arguments are fine; `agentlang fix` stores them named",
                 "functions returning Option/Result: handle with match, `?`, .unwrap_or(default), or .unwrap() (stops on none/err)",
                 "effect variables like {e} take the effects of the function you pass in"
             ]}));
@@ -1061,7 +1061,7 @@ fn cmd_ask(args: Vec<String>) -> i32 {
 }
 
 fn no_project() -> i32 {
-    print_json(&json!({"error": "no plumb.toml found"}));
+    print_json(&json!({"error": "no agentlang.toml found"}));
     2
 }
 
@@ -1108,13 +1108,13 @@ fn cmd_review(args: Vec<String>) -> i32 {
 
 fn cmd_new(args: Vec<String>) -> i32 {
     if args.len() < 2 {
-        print_json(&json!({"error": "usage: plumb new DIR NAME"}));
+        print_json(&json!({"error": "usage: agentlang new DIR NAME"}));
         return 2;
     }
     let dir = PathBuf::from(&args[0]);
     let name = &args[1];
     let _ = std::fs::create_dir_all(dir.join("src/app"));
-    let manifest = format!("[project]\nname = \"{}\"\nplumb = \"0.2\"\n\n[grants]\nmain = [\"log\"]\n\n[glossary]\n\n[rules]\noff = []\n", name);
+    let manifest = format!("[project]\nname = \"{}\"\nagentlang = \"0.2\"\n\n[grants]\nmain = [\"log\"]\n\n[glossary]\n\n[rules]\noff = []\n", name);
     let main_src = "module app.main\n\npub fn main():\n    why \"program entry point\"\n    effects {log}\n    std.io.print(text: \"hello\")\n";
     let w = |p: PathBuf, s: &str| -> Result<(), Diag> {
         if p.exists() {
@@ -1122,16 +1122,16 @@ fn cmd_new(args: Vec<String>) -> i32 {
         }
         std::fs::write(&p, s).map_err(|e| Diag::error("E-IO", diag::Span::default(), e.to_string()))
     };
-    if let Err(d) = w(dir.join("plumb.toml"), &manifest).and_then(|_| w(dir.join("src/app/main.plumb"), main_src)) {
+    if let Err(d) = w(dir.join("agentlang.toml"), &manifest).and_then(|_| w(dir.join("src/app/main.agentlang"), main_src)) {
         print_json(&json!({"error": d.to_json()}));
         return 1;
     }
-    print_json(&json!({"created": dir.display().to_string(), "next": "plumb fix && plumb check"}));
+    print_json(&json!({"created": dir.display().to_string(), "next": "agentlang fix && agentlang check"}));
     0
 }
 
-const GRAMMAR: &str = r#"Plumb 0.2 grammar. Blocks open with `:` and are delimited by indentation (4 spaces).
-Write loose, store strict: everything marked (loose) is accepted and `plumb fix` writes the strict form.
+const GRAMMAR: &str = r#"Agentlang 0.2 grammar. Blocks open with `:` and are delimited by indentation (4 spaces).
+Write loose, store strict: everything marked (loose) is accepted and `agentlang fix` writes the strict form.
 
 file      := "module" path NL item*
 item      := fn | type | enum | const | test | property

@@ -179,11 +179,11 @@ pub fn nearest<'a>(target: &str, candidates: impl Iterator<Item = &'a String>, k
 /// One rule and one example per diagnostic: the language is taught where the mistake happens.
 pub fn learn(code: &str) -> Option<&'static str> {
     Some(match code {
-        "E-SYNTAX" | "E-INDENT" => "blocks open with `:` and are indented 4 spaces: `if x > 0:` NL `    return x`. `plumb grammar` has the whole syntax",
-        "E-FOREIGN-SYNTAX" => "Plumb is Python-shaped: `match v:` / `case some(x):`, closures `fn(x): x + 1` or `lambda x: x + 1`, `#` comments",
+        "E-SYNTAX" | "E-INDENT" => "blocks open with `:` and are indented 4 spaces: `if x > 0:` NL `    return x`. `agentlang grammar` has the whole syntax",
+        "E-FOREIGN-SYNTAX" => "Agentlang is Python-shaped: `match v:` / `case some(x):`, closures `fn(x): x + 1` or `lambda x: x + 1`, `#` comments",
         "E-TYPE" => "no implicit conversions: Int->Float with x.to_float(), Float->Int with v.round() or v.truncate(), numbers->Text with x.to_text(); Option/Result values need match, `?`, .unwrap_or(d) or .unwrap()",
-        "E-NAME-UNKNOWN" => "names resolve to locals, this module, the prelude (some none ok err), std modules (`text.split(...)` or `std.text.split(...)`) and other modules by last segment; `plumb ask search WORDS` finds things",
-        "E-METHOD-UNKNOWN" => "x.f(...) calls f from the module of x's type (std.text for Text, std.list for List...); `plumb ask std std.text` lists them with usage",
+        "E-NAME-UNKNOWN" => "names resolve to locals, this module, the prelude (some none ok err), std modules (`text.split(...)` or `std.text.split(...)`) and other modules by last segment; `agentlang ask search WORDS` finds things",
+        "E-METHOD-UNKNOWN" => "x.f(...) calls f from the module of x's type (std.text for Text, std.list for List...); `agentlang ask std std.text` lists them with usage",
         "E-PATTERN" | "E-MATCH-NONEXHAUSTIVE" | "E-MATCH-DUPLICATE" | "E-MATCH-ELSE" => "match covers every variant: `case some(v):` ... `case none:`; `case _:` catches the rest; variant fields bind by position or name",
         "E-ARG-UNKNOWN" => "to give a function a new parameter, put the whole function starting at its `fn` line; `name:` keeps the old signature",
         "E-ARG-COUNT" | "E-ARG-MISSING" | "E-ARG-ORDER" | "E-ARG-DUPLICATE" => "arguments may be positional `f(1, 2)` or named `f(a: 1, b: 2)`; a caller of a changed function is fixed with `@module:LINE new text`",
@@ -195,7 +195,7 @@ pub fn learn(code: &str) -> Option<&'static str> {
         "E-TYPE-ANNOTATION" => "the type could not be inferred: write it, e.g. `let xs: List[Int] = []`",
         "E-TRY-CONTEXT" | "E-TRY-ERROR-TYPE" => "`e?` returns early on none/err; the enclosing function must return an Option (for ?) on Option, or a Result with the same error type",
         "E-RESULT-DROPPED" | "E-UNUSED-RESULT" => "a call's value must be used; discard deliberately with `ignore(value: f(x), why: \"...\")`",
-        "E-EXAMPLE-FAILED" => "if the task wants the new result, `plumb accept` rewrites the failed examples to it; otherwise fix the code",
+        "E-EXAMPLE-FAILED" => "if the task wants the new result, `agentlang accept` rewrites the failed examples to it; otherwise fix the code",
         "E-TEST-FAILED" => "fix the code if the spec agrees with the expectation; change the expectation only if it was wrong",
         "E-BOUNDARY" => "public functions are run on edge inputs (empty, zero, negative, none, \"1.\"): handle the input (return err(...) if the spec calls it an error), or add `requires <condition>` if it cannot occur",
         "E-CONTRACT" => "`requires` constrains inputs, `ensures` constrains `result`; a failing ensures is a bug in the body or the contract",
@@ -207,7 +207,7 @@ pub fn learn(code: &str) -> Option<&'static str> {
         "E-SHADOW" => "a name is declared once per function; choose a new name or assign with `name = value` (declared with `var`)",
         "E-CLOSURE" => "closures are one expression: `fn(x): x * 2`; put longer logic in a named function",
         "E-TAINT" | "E-TAINT-SINK" => "Untrusted[T] must pass through a std.taint sanitizer before reaching a sink",
-        "E-GRANT" => "`plumb.toml` [grants] lists the effects the program may use",
+        "E-GRANT" => "`agentlang.toml` [grants] lists the effects the program may use",
         _ => return None,
     })
 }

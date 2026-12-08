@@ -1,6 +1,0 @@
-[project]
-name = "render_comments"
-plumb = "0.1"
-
-[grants]
-main = []

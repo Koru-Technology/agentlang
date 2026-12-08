@@ -32,7 +32,7 @@ pub struct Project {
 pub fn find_root(start: &Path) -> Option<PathBuf> {
     let mut cur = start.canonicalize().ok()?;
     loop {
-        if cur.join("plumb.toml").exists() {
+        if cur.join("agentlang.toml").exists() {
             return Some(cur);
         }
         if !cur.pop() {
@@ -57,11 +57,11 @@ fn banned_words(desc: &str) -> Vec<String> {
 }
 
 pub fn load_manifest(root: &Path) -> Result<Manifest, Diag> {
-    let raw = std::fs::read_to_string(root.join("plumb.toml"))
-        .map_err(|e| Diag::error("E-MANIFEST", Span::default(), format!("cannot read plumb.toml: {}", e)))?;
+    let raw = std::fs::read_to_string(root.join("agentlang.toml"))
+        .map_err(|e| Diag::error("E-MANIFEST", Span::default(), format!("cannot read agentlang.toml: {}", e)))?;
     let v: toml::Value = raw
         .parse()
-        .map_err(|e| Diag::error("E-MANIFEST", Span::default(), format!("plumb.toml is not valid TOML: {}", e)).in_file("plumb.toml"))?;
+        .map_err(|e| Diag::error("E-MANIFEST", Span::default(), format!("agentlang.toml is not valid TOML: {}", e)).in_file("agentlang.toml"))?;
     let mut m = Manifest { raw: raw.clone(), ..Default::default() };
     if let Some(p) = v.get("project") {
         m.name = p.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -100,7 +100,7 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
         for p in entries {
             if p.is_dir() {
                 collect_files(&p, out);
-            } else if p.extension().map(|e| e == "plumb").unwrap_or(false) {
+            } else if p.extension().map(|e| e == "agentlang").unwrap_or(false) {
                 out.push(p);
             }
         }
@@ -136,10 +136,10 @@ pub fn load(root: &Path) -> Result<Project, Diag> {
         let (module, ds) = parse_source(&rel, &text);
         diags.extend(ds);
         if let Some(m) = &module {
-            // module path must match the file location: src/app/stats.plumb <-> app.stats
+            // module path must match the file location: src/app/stats.agentlang <-> app.stats
             let expected: String = rel
                 .trim_start_matches("src/")
-                .trim_end_matches(".plumb")
+                .trim_end_matches(".agentlang")
                 .replace('/', ".");
             if m.path != expected {
                 diags.push(
@@ -155,7 +155,7 @@ pub fn load(root: &Path) -> Result<Project, Diag> {
         files.push(SourceFile { rel, text, module });
     }
     if files.is_empty() {
-        diags.push(Diag::error("E-PROJECT", Span::default(), "no .plumb files under src/").in_file("src"));
+        diags.push(Diag::error("E-PROJECT", Span::default(), "no .agentlang files under src/").in_file("src"));
     }
     Ok(Project { root: root.to_path_buf(), manifest, files, diags })
 }

@@ -1,8 +1,8 @@
-//! Tokens for Plumb 0.2: an indentation-structured, Python-shaped surface.
+//! Tokens for Agentlang 0.2: an indentation-structured, Python-shaped surface.
 //!
 //! Blocks are opened by a line ending in `:` and delimited by indentation (Indent/Dedent tokens).
 //! Newlines inside (), [] and {} are ignored, so long calls may span lines. `#` comments are
-//! accepted and skipped (`plumb fix` removes them: intent belongs in `why` lines). Familiar
+//! accepted and skipped (`agentlang fix` removes them: intent belongs in `why` lines). Familiar
 //! operators (`&&`, `||`, `!`, `+=`, single-quoted text) are accepted and printed canonically.
 
 use crate::diag::{Diag, Span};
@@ -49,7 +49,7 @@ fn foreign(span: Span, found: &str, msg: &str) -> Diag {
     Diag::error("E-FOREIGN-SYNTAX", span, msg.to_string()).found(found.to_string())
 }
 
-/// Lines (1-based) that carry a `#` comment, for the note that `plumb fix` drops them.
+/// Lines (1-based) that carry a `#` comment, for the note that `agentlang fix` drops them.
 pub fn comment_lines(src: &str) -> Vec<u32> {
     let mut out = vec![];
     for (i, line) in src.lines().enumerate() {
@@ -349,7 +349,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
         }
         let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
         for (op, msg) in [
-            ("=>", "`=>` is not Plumb; match arms are `case Pattern:`, closures are `fn(x: T) -> U: expr`"),
+            ("=>", "`=>` is not Agentlang; match arms are `case Pattern:`, closures are `fn(x: T) -> U: expr`"),
             ("::", "paths use `.`, e.g. std.list.len"),
         ] {
             if two == op {
@@ -360,7 +360,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
             return Err(foreign(span, ";", "no semicolons: one statement per line"));
         }
         if (c == '&' && next != '&') || c == '^' || c == '~' || c == '@' || c == '$' || c == '`' || c == '\\' {
-            return Err(foreign(span, &c.to_string(), &format!("`{}` is not a Plumb operator", c)));
+            return Err(foreign(span, &c.to_string(), &format!("`{}` is not a Agentlang operator", c)));
         }
         let rest: String = chars[i..(i + 3).min(chars.len())].iter().collect();
         let found = SYMS.iter().find(|s| rest.starts_with(**s)).copied();

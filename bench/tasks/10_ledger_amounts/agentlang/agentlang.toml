@@ -1,0 +1,6 @@
+[project]
+name = "ledger_amounts"
+agentlang = "0.1"
+
+[grants]
+main = []

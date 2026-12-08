@@ -1,6 +1,0 @@
-[project]
-name = "pager_fix"
-plumb = "0.1"
-
-[grants]
-main = []

@@ -1,4 +1,4 @@
-//! Mutation testing for `plumb verify` (S18): flip operators and literals one at a time, rerun the
+//! Mutation testing for `agentlang verify` (S18): flip operators and literals one at a time, rerun the
 //! examples, tests and properties, and report mutants that no test kills.
 
 use crate::ast::*;

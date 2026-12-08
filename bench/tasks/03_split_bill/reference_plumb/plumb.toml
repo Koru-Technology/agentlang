@@ -1,6 +1,0 @@
-[project]
-name = "split_bill"
-plumb = "0.1"
-
-[grants]
-main = []
