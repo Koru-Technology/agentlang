@@ -1,16 +1,6 @@
 use serde_json::{json, Map, Value};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct Span {
-    pub line: u32,
-    pub col: u32,
-}
-
-impl Span {
-    pub fn new(line: u32, col: u32) -> Span {
-        Span { line, col }
-    }
-}
+pub use agentlang_rt::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {

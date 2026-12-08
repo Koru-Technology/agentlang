@@ -1,0 +1,10 @@
+module app.main
+
+fn spin(n: Int) -> Int:
+    i = 0
+    while true bound n:
+        i = i + 1
+    return i
+
+pub fn main():
+    print(str(spin(5)))

@@ -6,8 +6,16 @@ version = 4
 name = "agentlang"
 version = "0.1.0"
 dependencies = [
+ "agentlang_rt",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "agentlang_rt"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

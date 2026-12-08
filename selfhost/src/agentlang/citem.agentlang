@@ -1,0 +1,484 @@
+module agentlang.citem
+
+type Facts:
+    why "per-item facts from the checker, used by lints, queries and review views"
+    refs: Set[Text]
+    has_todo: Bool
+    has_debug: Bool
+    trust_points: List[Text]
+    errors: Int
+
+type ItemResult:
+    diags: List[diag.Diag]
+    facts: Facts
+    effects: types.EffSet
+    elab: elab.Elaboration
+
+type CheckOutput:
+    elab: elab.Elaboration
+    diags: List[diag.Diag]
+    facts: Map[Text, Facts]
+    blocked_modules: Set[Text]
+
+fn facts_of(cx: ctx.Cx) -> Facts:
+    return Facts(refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors)
+
+fn result_of(cx: ctx.Cx, effs: types.EffSet, el: elab.Elaboration) -> ItemResult:
+    return ItemResult(diags: cx.diags, facts: facts_of(cx), effects: effs, elab: el)
+
+fn sub_blocks(s: ast.Stmt) -> List[List[ast.Stmt]]:
+    why "the statement lists nested directly in a statement, whether or not they cover every path"
+    match s.kind:
+        case ast.StmtKind.if_stmt(arms, else_body):
+            out = arms.map(fn(a): a.body)
+            match else_body:
+                case some(eb):
+                    return out + [eb.body]
+                case none:
+                    return out
+        case ast.StmtKind.match_stmt(_, arms, else_body):
+            out = arms.map(fn(a): a.body)
+            match else_body:
+                case some(eb):
+                    return out + [eb.body]
+                case none:
+                    return out
+        case ast.StmtKind.for_stmt(_, _, _, body):
+            return [body]
+        case ast.StmtKind.while_stmt(_, _, body):
+            return [body]
+        case _:
+            return []
+
+fn lets_of(stmts: List[ast.Stmt], out: mut List[ctx.NameLine]):
+    why "every first assignment in these statements (name, line), blocks included"
+    for s in stmts:
+        match s.kind:
+            case ast.StmtKind.let_stmt(name, _, _, _, _):
+                out.append(ctx.NameLine(name: name, line: s.span.line))
+            case _:
+                for b in sub_blocks(s):
+                    lets_of(b, mut out)
+
+fn body_has_todo(b: List[ast.Stmt]) -> Bool:
+    for s in b:
+        match s.kind:
+            case ast.StmtKind.todo_stmt:
+                return true
+            case _:
+                if sub_blocks(s).any(fn(x): body_has_todo(x)):
+                    return true
+    return false
+
+fn is_lower_start(s: Text) -> Bool:
+    c = s.slice(0, 1)
+    return c >= "a" and c <= "z" and len(c) == 1
+
+fn is_upper_start(s: Text) -> Bool:
+    c = s.slice(0, 1)
+    return c >= "A" and c <= "Z" and len(c) == 1
+
+fn is_literal_expr(e: ast.Expr) -> Bool:
+    why "an assertion compares against a literal: literals, and records or variants built from literals"
+    match e.kind:
+        case ast.ExprKind.int_lit(_):
+            return true
+        case ast.ExprKind.float_lit(_):
+            return true
+        case ast.ExprKind.text_lit(_):
+            return true
+        case ast.ExprKind.bool_lit(_):
+            return true
+        case ast.ExprKind.list_lit(xs):
+            return xs.all(fn(x): is_literal_expr(x))
+        case ast.ExprKind.map_lit(xs):
+            return xs.all(fn(x): is_literal_expr(x.key) and is_literal_expr(x.value))
+        case ast.ExprKind.paren(x):
+            return is_literal_expr(x)
+        case ast.ExprKind.path(p):
+            n = len(p)
+            return n >= 3 and p[0].unwrap() != "" and is_lower_start(p[n - 1].unwrap()) and is_upper_start(p[n - 2].unwrap())
+        case ast.ExprKind.call(callee, args):
+            return literal_callee(callee) and args.all(fn(a): is_literal_expr(a.value))
+        case _:
+            return false
+
+fn literal_callee(callee: ast.Expr) -> Bool:
+    match callee.kind:
+        case ast.ExprKind.path(p):
+            n = len(p)
+            if n >= 2 and is_upper_start(p[n - 1].unwrap()):
+                return true
+            if n >= 3 and is_upper_start(p[n - 2].unwrap()):
+                return true
+            return p.join(".") == "std.taint.test_input"
+        case _:
+            return false
+
+fn mentions(e: ast.Expr, path: Text) -> Bool:
+    match e.kind:
+        case ast.ExprKind.path(p):
+            return p.join(".") == path
+        case _:
+            return ast.children(e).any(fn(x): mentions(x, path))
+
+fn eq_sides(e: ast.Expr) -> List[ast.Expr]:
+    why "the two sides of an `==` comparison, or none"
+    match e.kind:
+        case ast.ExprKind.binary(op, l, r):
+            if op == ast.BinOp.eq:
+                return [l, r]
+            return []
+        case _:
+            return []
+
+fn assertion_strength(cx: mut ctx.Cx, e: ast.Expr, at: diag.Span, property_covers: Option[List[Text]]):
+    sides = eq_sides(e)
+    match property_covers:
+        case some(cover_list):
+            if len(sides) == 2:
+                for c in cover_list:
+                    if mentions(sides[0].unwrap(), c) and mentions(sides[1].unwrap(), c):
+                        cscope.report(cx, diag.error("E-WEAK-ASSERT", at, "`" + c + "` appears on both sides of the comparison; the assertion cannot fail by construction"))
+            return
+        case none:
+            pass
+    if len(sides) != 2:
+        cscope.report(cx, diag.note(diag.error("E-WEAK-ASSERT", at, "an example or expect must be an `==` comparison with a literal on one side"), "for a Bool result write `... == true` or `... == false`"))
+    elif not is_literal_expr(sides[0].unwrap()) and not is_literal_expr(sides[1].unwrap()):
+        cscope.report(cx, diag.note(diag.error("E-WEAK-ASSERT", at, "an example or expect compares against a literal value: `call(...) == <literal>`"), "for relationships between computed values, write a `property` block"))
+
+fn check_contract(cx: mut ctx.Cx, lines: List[ast.ExprLine], mode: ctx.Mode):
+    for r in lines:
+        cx.set_mode(mode)
+        saved = cx.declared
+        saved_all = cx.allow_all_effects
+        cx.set_declared(types.no_effects())
+        cx.set_allow_all_effects(false)
+        ignore(value: cscope.check_expr(cx, r.value, types.Ty.bool_t), why: "a contract is Bool")
+        cx.set_declared(saved)
+        cx.set_allow_all_effects(saved_all)
+
+fn fn_names(cx: mut ctx.Cx, f: ast.FnDecl, tps: List[Text]):
+    if not globals.snake(f.name):
+        cscope.report(cx, diag.replace_fix(diag.error("E-CASING", f.span, "function `" + f.name + "` must be snake_case"), globals.to_snake(f.name)))
+    for t in tps:
+        if not globals.pascal(t):
+            cscope.report(cx, diag.error("E-CASING", f.span, "type parameter `" + t + "` must be PascalCase (e.g. T, Key)"))
+    seen: Set[Text] = set.new()
+    for p in f.params:
+        if seen.contains(p.name):
+            cscope.report(cx, diag.error("E-DUPLICATE-NAME", p.span, "parameter `" + p.name + "` appears twice"))
+        seen.add(p.name)
+
+fn check_example(g: globals.Globals, m: ast.Module, path: Text, ex: ast.ExprLine, cx: mut ctx.Cx):
+    var ecx = ctx.new_cx(g, m.path, m.file, path)
+    ecx.set_mode(ctx.Mode.example_mode)
+    ecx.set_allow_all_effects(true)
+    ignore(value: cscope.check_expr(ecx, ex.value, types.Ty.bool_t), why: "an example is Bool")
+    assertion_strength(ecx, ex.value, ex.span, none)
+    el = cscope.finish_elab(ecx)
+    cx.set_rewrites(elab.merge(cx.rewrites, el.rewrites))
+    cx.set_refs(cx.refs.union(ecx.refs))
+    cx.set_diags(cx.diags + ecx.diags)
+
+fn check_fn(g: globals.Globals, m: ast.Module, f: ast.FnDecl) -> ItemResult:
+    path = m.path + "." + f.name
+    var cx = ctx.new_cx(g, m.path, m.file, path)
+    match g.fns.get(path):
+        case some(fi):
+            return check_fn_body(m, f, fi, cx)
+        case none:
+            return result_of(cx, types.no_effects(), elab.empty())
+
+fn check_fn_body(m: ast.Module, f: ast.FnDecl, fi: globals.FnInfo, cx: mut ctx.Cx) -> ItemResult:
+    path = fi.path
+    cx.set_has_todo(body_has_todo(f.body))
+    later: List[ctx.NameLine] = []
+    lets_of(f.body, mut later)
+    cx.set_later(later)
+    split = globals.split_tparams(f.tparams)
+    tps = split[0].unwrap()
+    evs = split[1].unwrap()
+    cx.set_tparams(tps)
+    cx.set_evars(evs)
+    cx.set_declared(fi.effects)
+    cx.set_ret(fi.ret)
+    cx.set_ret_omitted(f.ret_omitted)
+    cx.set_allow_all_effects(f.effects_inferred)
+    fn_names(cx, f, tps)
+    cscope.push_scope(cx)
+    for i in 0..<len(f.params):
+        p = f.params[i].unwrap()
+        cscope.declare(cx, p.name, fi.params[i].unwrap().ty, p.is_mut, "param", p.span)
+    check_contract(cx, f.requires, ctx.Mode.requires_mode)
+    check_contract(cx, f.ensures, ctx.Mode.ensures_mode)
+    cx.set_mode(ctx.Mode.body_mode)
+    diverges = cstmt.block(cx, f.body)
+    if not diverges and fi.ret != types.Ty.unit_t and not types.has_error(fi.ret):
+        d = diag.error("E-MISSING-RETURN", diag.span(f.end_line, 1), "function `" + f.name + "` returns " + types.show(fi.ret) + " but control can reach `end fn` without `return`")
+        cscope.report(cx, diag.note(d, "every path must end in `return value` or `fail(why: \"...\")`; the last expression is not returned implicitly"))
+    cscope.pop_scope(cx)
+    used = cx.effects_used
+    if not f.effects_inferred and not cx.has_todo:
+        for l in fi.effects.labels.to_list():
+            if not used.labels.contains(l):
+                d = diag.warning("W-EFFECT-UNUSED", f.effects_span, "effect `" + l + "` is declared but nothing in the body needs it")
+                cx.set_diags(cx.diags + [diag.with_symbol(diag.in_file(d, m.file), path)])
+    for ex in f.examples:
+        check_example(cx.g, m, path, ex, cx)
+    el = cscope.finish_elab(cx)
+    if not f.effects_inferred:
+        return result_of(cx, fi.effects, el)
+    e = types.EffSet(labels: used.labels, vars: set.from_list(used.vars.to_list().filter(fn(v): evs.contains(v))))
+    fe = el.fn_effects
+    fe[path] = cscope.eff_to_expr(e)
+    out = elab.Elaboration(rewrites: el.rewrites, let_types: el.let_types, for_types: el.for_types, closures: el.closures, var_to_let: el.var_to_let, fn_effects: fe, match_else: el.match_else)
+    return result_of(cx, e, out)
+
+fn check_covers(cx: mut ctx.Cx, g: globals.Globals, mpath: Text, t: ast.TestDecl) -> List[Text]:
+    cover_list: List[Text] = []
+    for c in t.covers:
+        if not g.fns.contains_key(c.value):
+            near = diag.nearest(c.value, g.fns.keys(), 2)
+            d = diag.error("E-COVERS", c.span, "`covers " + c.value + "` does not name a function")
+            if len(near) > 0:
+                cscope.report(cx, diag.replace_fix(d, "covers " + near[0].unwrap()))
+            else:
+                cscope.report(cx, d)
+        elif not c.value.starts_with(mpath + ".") or c.value.slice(len(mpath) + 1, len(c.value)).contains("."):
+            cscope.report(cx, diag.error("E-COVERS", c.span, "a test lives in the same module as the function it covers"))
+        cover_list.append(c.value)
+        cscope.add_ref(cx, c.value)
+    if len(t.covers) == 0:
+        cscope.report(cx, diag.error("E-COVERS", t.span, "a test names the function it covers: add `covers module.path.function` as its first line"))
+    return cover_list
+
+fn declare_forall(cx: mut ctx.Cx, g: globals.Globals, fa: ast.Forall):
+    match globals.resolve_type(g, fa.ty, [], []):
+        case ok(tt):
+            if types.has_fn(tt):
+                cscope.report(cx, diag.error("E-PROPERTY", fa.span, "cannot generate function values"))
+            cscope.declare(cx, fa.name, tt, false, "let", fa.span)
+        case err(d):
+            cscope.report(cx, d)
+            cscope.declare(cx, fa.name, types.Ty.error_t, false, "let", fa.span)
+
+fn test_let(cx: mut ctx.Cx, g: globals.Globals, name: Text, ty: Option[ast.TypeExpr], value: ast.Expr, at: diag.Span):
+    match ty:
+        case some(te):
+            match globals.resolve_type(g, te, [], []):
+                case ok(tt):
+                    ignore(value: cscope.check_expr(cx, value, tt), why: "the declared type is the binding's type")
+                    cscope.declare(cx, name, tt, false, "let", at)
+                case err(d):
+                    cscope.report(cx, d)
+                    ignore(value: cscope.check_expr(cx, value, types.Ty.error_t), why: "the declared type is the binding's type")
+                    cscope.declare(cx, name, types.Ty.error_t, false, "let", at)
+        case none:
+            tt = cexpr.expr(cx, value, none)
+            lt = cx.take_let_types()
+            lt.append(ctx.PendingType(id: value.id, ty: tt, span: at, name: name))
+            cx.set_let_types(lt)
+            cscope.declare(cx, name, tt, false, "let", at)
+
+fn check_test(g: globals.Globals, m: ast.Module, t: ast.TestDecl) -> ItemResult:
+    sym = m.path + ".\"" + t.name + "\""
+    var cx = ctx.new_cx(g, m.path, m.file, sym)
+    cx.set_mode(ctx.Mode.test_mode)
+    cx.set_allow_all_effects(true)
+    cover_list = check_covers(cx, g, m.path, t)
+    cscope.push_scope(cx)
+    for fa in t.foralls:
+        declare_forall(cx, g, fa)
+    n_expect = 0
+    for l in t.lines:
+        match l:
+            case ast.TestLine.let_line(name, ty, value, at):
+                test_let(cx, g, name, ty, value, at)
+            case ast.TestLine.expect_line(e, at):
+                n_expect = n_expect + 1
+                ignore(value: cscope.check_expr(cx, e, types.Ty.bool_t), why: "an expect is Bool")
+                if t.is_property:
+                    assertion_strength(cx, e, at, some(cover_list))
+                else:
+                    assertion_strength(cx, e, at, none)
+    if n_expect == 0:
+        cscope.report(cx, diag.error("E-TEST-EMPTY", t.span, "a test needs at least one `expect` line"))
+    cscope.pop_scope(cx)
+    el = cscope.finish_elab(cx)
+    return result_of(cx, types.no_effects(), el)
+
+fn collect_type_refs(t: ast.TypeExpr, out: mut Set[Text]):
+    match t:
+        case ast.TypeExpr.named(path, args, _):
+            if path.contains("."):
+                out.add(path)
+            for a in args:
+                collect_type_refs(a, mut out)
+        case ast.TypeExpr.func(params, ret, _, _):
+            for p in params:
+                collect_type_refs(p.ty, mut out)
+            collect_type_refs(ret, mut out)
+
+fn add_type_refs(cx: mut ctx.Cx, t: ast.TypeExpr):
+    refs = cx.take_refs()
+    collect_type_refs(t, mut refs)
+    cx.set_refs(refs)
+
+fn check_type_decl(g: globals.Globals, m: ast.Module, t: ast.TypeDecl) -> ItemResult:
+    path = m.path + "." + t.name
+    var cx = ctx.new_cx(g, m.path, m.file, path)
+    if not globals.pascal(t.name):
+        cscope.report(cx, diag.replace_fix(diag.error("E-CASING", t.span, "type `" + t.name + "` must be PascalCase"), globals.to_pascal(t.name)))
+    seen: Set[Text] = set.new()
+    for f in t.fields:
+        if not globals.snake(f.name):
+            cscope.report(cx, diag.replace_fix(diag.error("E-CASING", f.span, "field `" + f.name + "` must be snake_case"), globals.to_snake(f.name)))
+        if seen.contains(f.name):
+            cscope.report(cx, diag.error("E-DUPLICATE-NAME", f.span, "field `" + f.name + "` appears twice"))
+        seen.add(f.name)
+        add_type_refs(cx, f.ty)
+    if len(t.fields) == 0:
+        cscope.report(cx, diag.error("E-TYPE-EMPTY", t.span, "a record needs at least one field"))
+    match g.records.get(path):
+        case some(r):
+            cx.set_mode(ctx.Mode.invariant_mode)
+            cscope.push_scope(cx)
+            for f in r.fields:
+                cscope.declare(cx, f.name, f.ty, false, "field", t.span)
+                match cscope.lookup(cx, f.name):
+                    case some(i):
+                        ignore(value: cscope.use_local(cx, i), why: "a field need not appear in an invariant")
+                    case none:
+                        pass
+            for inv in t.invariants:
+                ignore(value: cscope.check_expr(cx, inv.value, types.Ty.bool_t), why: "an invariant is Bool")
+            cscope.pop_scope(cx)
+        case none:
+            pass
+    return result_of(cx, types.no_effects(), elab.empty())
+
+fn check_enum_decl(g: globals.Globals, m: ast.Module, e: ast.EnumDecl) -> ItemResult:
+    path = m.path + "." + e.name
+    var cx = ctx.new_cx(g, m.path, m.file, path)
+    if not globals.pascal(e.name):
+        cscope.report(cx, diag.replace_fix(diag.error("E-CASING", e.span, "enum `" + e.name + "` must be PascalCase"), globals.to_pascal(e.name)))
+    seen: Set[Text] = set.new()
+    for v in e.variants:
+        if not globals.snake(v.name) and not globals.pascal(v.name):
+            cscope.report(cx, diag.replace_fix(diag.error("E-CASING", v.span, "variant `" + v.name + "` must be snake_case or PascalCase"), globals.to_snake(v.name)))
+        if seen.contains(v.name):
+            cscope.report(cx, diag.error("E-DUPLICATE-NAME", v.span, "variant `" + v.name + "` appears twice"))
+        seen.add(v.name)
+        for f in v.fields:
+            add_type_refs(cx, f.ty)
+    if len(e.variants) == 0:
+        cscope.report(cx, diag.error("E-TYPE-EMPTY", e.span, "an enum needs at least one variant"))
+    return result_of(cx, types.no_effects(), elab.empty())
+
+fn consts_before(m: ast.Module, name: Text) -> List[Text]:
+    why "constants declared above this one in the module; a constant may refer only to those"
+    out: List[Text] = []
+    for it in m.items:
+        match it:
+            case ast.Item.const_item(c):
+                if c.name == name:
+                    return out
+                out.append(m.path + "." + c.name)
+            case _:
+                pass
+    return out
+
+fn const_bad(g: globals.Globals, mpath: Text, earlier: List[Text], e: ast.Expr) -> Bool:
+    why "a constant's value calls a function, uses `?`, or refers to a constant not yet declared"
+    match e.kind:
+        case ast.ExprKind.path(p):
+            full = p.join(".")
+            match g.consts.get(full):
+                case some(k):
+                    if k.mpath == mpath and not earlier.contains(full):
+                        return true
+                case none:
+                    pass
+        case ast.ExprKind.call(callee, _):
+            match callee.kind:
+                case ast.ExprKind.path(p):
+                    full = p.join(".")
+                    if g.fns.contains_key(full) and full != "std.taint.test_input":
+                        return true
+                case _:
+                    pass
+        case ast.ExprKind.try_op(_):
+            return true
+        case _:
+            pass
+    return ast.children(e).any(fn(x): const_bad(g, mpath, earlier, x))
+
+fn check_const(g: globals.Globals, m: ast.Module, c: ast.ConstDecl) -> ItemResult:
+    path = m.path + "." + c.name
+    var cx = ctx.new_cx(g, m.path, m.file, path)
+    if not globals.snake(c.name):
+        cscope.report(cx, diag.replace_fix(diag.error("E-CASING", c.span, "constant `" + c.name + "` must be snake_case"), globals.to_snake(c.name)))
+    match g.consts.get(path):
+        case some(ci):
+            ignore(value: cscope.check_expr(cx, c.value, ci.ty), why: "the declared type is the constant's type")
+            if const_bad(g, m.path, consts_before(m, c.name), c.value):
+                cscope.report(cx, diag.error("E-CONST", c.span, "a constant's value is written out: literals, records, variants and constants declared above it in the module; no function calls"))
+        case none:
+            pass
+    return result_of(cx, types.no_effects(), elab.empty())
+
+const non_blocking: List[Text] = ["E-NONCANONICAL", "E-UNUSED-BINDING", "E-UNUSED-PARAM", "E-UNUSED-ITEM", "E-VAR-NEVER-REASSIGNED", "E-MUT-UNUSED", "E-CASING", "E-WEAK-ASSERT", "E-UNTESTED", "E-LIMIT", "E-DUPLICATE-BODY", "E-GLOSSARY", "E-UNREACHABLE", "E-WHY-EMPTY", "E-COVERS", "E-TEST-EMPTY", "E-DEBUG", "E-TODO", "E-NO-CONTRACT", "E-UNCOVERED-BRANCH"]
+
+fn is_blocking(code: Text) -> Bool:
+    why "errors that make running code unsafe (the interpreter assumes well-typed programs)"
+    return not non_blocking.contains(code)
+
+fn is_hygiene(code: Text) -> Bool:
+    why "diagnostics about style and test hygiene: warnings in the dev profile, errors in release"
+    return not is_blocking(code) and code != "E-DEBUG" and code != "E-TODO"
+
+fn check_item(g: globals.Globals, m: ast.Module, it: ast.Item) -> ItemResult:
+    match it:
+        case ast.Item.fn_item(f):
+            r = check_fn(g, m, f)
+            refs = r.facts.refs
+            for p in f.params:
+                collect_type_refs(p.ty, mut refs)
+            collect_type_refs(f.ret, mut refs)
+            fx = r.facts
+            return ItemResult(diags: r.diags, facts: Facts(refs: refs, has_todo: fx.has_todo, has_debug: fx.has_debug, trust_points: fx.trust_points, errors: fx.errors), effects: r.effects, elab: r.elab)
+        case ast.Item.test_item(t):
+            return check_test(g, m, t)
+        case ast.Item.type_item(t):
+            return check_type_decl(g, m, t)
+        case ast.Item.enum_item(e):
+            return check_enum_decl(g, m, e)
+        case ast.Item.const_item(c):
+            return check_const(g, m, c)
+
+fn fact_key(m: ast.Module, it: ast.Item) -> Text:
+    match it:
+        case ast.Item.test_item(t):
+            return m.path + ".\"" + t.name + "\""
+        case _:
+            return m.path + "." + ast.item_name(it)
+
+fn check_project(g: globals.Globals, modules: List[ast.Module]) -> CheckOutput:
+    el = elab.empty()
+    diags: List[diag.Diag] = []
+    facts: Map[Text, Facts] = {}
+    blocked: Set[Text] = set.new()
+    for m in modules:
+        for it in m.items:
+            r = check_item(g, m, it)
+            el = elab.extend(el, r.elab)
+            if r.diags.any(fn(d): d.is_error and is_blocking(d.code)):
+                blocked.add(m.path)
+            refs = r.facts.refs
+            refs.remove(m.path + "." + ast.item_name(it))
+            fx = r.facts
+            facts[fact_key(m, it)] = Facts(refs: refs, has_todo: fx.has_todo, has_debug: fx.has_debug, trust_points: fx.trust_points, errors: fx.errors)
+            diags = diags + r.diags
+    return CheckOutput(elab: el, diags: diags, facts: facts, blocked_modules: blocked)

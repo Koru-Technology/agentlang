@@ -1,0 +1,186 @@
+module agentlang.cmatch
+
+fn declare_used(cx: mut ctx.Cx, name: Text, at: diag.Span):
+    why "a pattern binding whose type is unknown (the error is already reported): declared and counted as used"
+    cscope.declare(cx, name, types.Ty.error_t, false, "pattern", at)
+    match cscope.lookup(cx, name):
+        case some(i):
+            ignore(value: cscope.use_local(cx, i), why: "only marks it used")
+        case none:
+            pass
+
+fn declare_all_used(cx: mut ctx.Cx, p: ast.Pattern):
+    match p:
+        case ast.Pattern.variant_pat(_, fields, _):
+            for f in fields:
+                declare_used(cx, f.bind, f.span)
+        case _:
+            pass
+
+fn arm_block(cx: mut ctx.Cx, a: ast.Arm) -> Bool:
+    d = cstmt.block(cx, a.body)
+    cscope.pop_scope(cx)
+    return d
+
+fn else_block(cx: mut ctx.Cx, else_body: Option[ast.Block]) -> Option[Bool]:
+    match else_body:
+        case some(b):
+            return some(cstmt.block(cx, b.body))
+        case none:
+            return none
+
+fn match_stmt(cx: mut ctx.Cx, scrutinee: ast.Expr, arms: List[ast.Arm], else_body: Option[ast.Block], at: diag.Span) -> Bool:
+    st = cunify.zonk(cx, cexpr.expr(cx, scrutinee, none))
+    match st:
+        case types.Ty.error_t:
+            for a in arms:
+                cscope.push_scope(cx)
+                declare_all_used(cx, a.pattern)
+                ignore(value: arm_block(cx, a), why: "the match is broken anyway")
+            ignore(value: else_block(cx, else_body), why: "the match is broken anyway")
+            return false
+        case types.Ty.named(ep, targs):
+            match cx.g.enums.get(ep):
+                case some(en):
+                    return enum_match(cx, en, targs, scrutinee, arms, else_body, at)
+                case none:
+                    pass
+        case types.Ty.bool_t:
+            return literal_match(cx, st, arms, else_body, at)
+        case types.Ty.int_t:
+            return literal_match(cx, st, arms, else_body, at)
+        case types.Ty.text_t:
+            return literal_match(cx, st, arms, else_body, at)
+        case _:
+            pass
+    cscope.report(cx, diag.error("E-PATTERN", at, "cannot match on " + types.show(st) + "; match works on enums, Bool, Int and Text"))
+    return false
+
+fn find_variant(en: globals.EnumInfo, vn: Text) -> Option[globals.VariantInfo]:
+    for v in en.variants:
+        if v.name == vn:
+            return some(v)
+    return none
+
+fn variant_arm(cx: mut ctx.Cx, en: globals.EnumInfo, tmap: Map[Text, types.Ty], path: Text, fields: List[ast.PatField], psp: diag.Span, covered: mut Set[Text]):
+    ep = en.path
+    pp = diag.without_last(path) if path.contains(".") else ""
+    vn = diag.last_seg(path)
+    match find_variant(en, vn):
+        case some(v):
+            if pp == ep:
+                if covered.contains(vn):
+                    cscope.report(cx, diag.error("E-MATCH-DUPLICATE", psp, "variant `" + vn + "` is matched twice"))
+                covered.add(vn)
+                if fields.map(fn(f): f.field) != v.fields.map(fn(f): f.name):
+                    canon = ep + "." + vn
+                    if not v.fields.is_empty():
+                        canon = canon + "(" + v.fields.map(fn(f): f.name + ": " + f.name).join(", ") + ")"
+                    cscope.report(cx, diag.replace_fix(diag.error("E-PATTERN", psp, "a variant pattern lists every field, by name, in declaration order (use `_` for unused fields)"), canon))
+                    for f in fields:
+                        declare_used(cx, f.bind, f.span)
+                else:
+                    for i in 0..<len(fields):
+                        f = fields[i].unwrap()
+                        cscope.declare(cx, f.bind, cunify.subst_params(v.fields[i].unwrap().ty, tmap, {}), false, "pattern", f.span)
+                return
+        case none:
+            pass
+    d = diag.error("E-PATTERN", psp, "`" + path + "` is not a variant of " + ep)
+    d = diag.note(d, "variants are: " + en.variants.map(fn(x): ep + "." + x.name).join(", "))
+    if find_variant(en, vn).is_some():
+        d = diag.note(diag.replace_fix(d, ep + "." + vn), "patterns are fully qualified")
+    cscope.report(cx, d)
+    for f in fields:
+        declare_used(cx, f.bind, f.span)
+
+fn enum_match(cx: mut ctx.Cx, en: globals.EnumInfo, targs: List[types.Ty], scrutinee: ast.Expr, arms: List[ast.Arm], else_body: Option[ast.Block], at: diag.Span) -> Bool:
+    tmap = cexpr.tparam_map(en.tparams, targs)
+    covered: Set[Text] = set.new()
+    all_div = true
+    for a in arms:
+        cscope.push_scope(cx)
+        match a.pattern:
+            case ast.Pattern.variant_pat(path, fields, psp):
+                variant_arm(cx, en, tmap, path, fields, psp, mut covered)
+            case _:
+                cscope.report(cx, diag.error("E-PATTERN", ast.pattern_span(a.pattern), "expected a variant of " + en.path))
+        d = arm_block(cx, a)
+        all_div = all_div and d
+    missing = en.variants.filter(fn(v): not covered.contains(v.name))
+    match else_body:
+        case some(b):
+            # `case _:` covers the variants not listed; the stored form names each of them
+            me = cx.take_match_else()
+            me[scrutinee.id] = missing.map(fn(v): ctx.ElseVariant(path: en.path + "." + v.name, fields: v.fields.map(fn(f): f.name)))
+            cx.set_match_else(me)
+            d = cstmt.block(cx, b.body)
+            return all_div and d
+        case none:
+            pass
+    if not missing.is_empty():
+        lines = missing.map(fn(v): "case " + v.name + (":" if v.fields.is_empty() else "(" + v.fields.map(fn(f): f.name).join(", ") + "):"))
+        d = diag.error("E-MATCH-NONEXHAUSTIVE", at, "match on " + en.path + " does not handle: " + missing.map(fn(v): v.name).join(", "))
+        cscope.report(cx, diag.fix(d, "add_arms", lines.join("\n")))
+    return all_div
+
+fn literal_ok(cx: mut ctx.Cx, a: ast.Arm, st: types.Ty, seen_vals: mut Set[Text]) -> Bool:
+    match a.pattern:
+        case ast.Pattern.bool_pat(_, _):
+            return st == types.Ty.bool_t
+        case ast.Pattern.int_pat(i, _):
+            if st != types.Ty.int_t:
+                return false
+            if seen_vals.contains(str(i)):
+                cscope.report(cx, diag.error("E-MATCH-DUPLICATE", a.span, "duplicate case"))
+            seen_vals.add(str(i))
+            return true
+        case ast.Pattern.text_pat(t, _):
+            if st != types.Ty.text_t:
+                return false
+            if seen_vals.contains(t):
+                cscope.report(cx, diag.error("E-MATCH-DUPLICATE", a.span, "duplicate case"))
+            seen_vals.add(t)
+            return true
+        case _:
+            return false
+
+fn bool_value(p: ast.Pattern) -> Option[Bool]:
+    match p:
+        case ast.Pattern.bool_pat(b, _):
+            return some(b)
+        case _:
+            return none
+
+fn literal_match(cx: mut ctx.Cx, st: types.Ty, arms: List[ast.Arm], else_body: Option[ast.Block], at: diag.Span) -> Bool:
+    seen_t = false
+    seen_f = false
+    seen_vals: Set[Text] = set.new()
+    all_div = true
+    for a in arms:
+        if literal_ok(cx, a, st, mut seen_vals):
+            match bool_value(a.pattern):
+                case some(b):
+                    if b:
+                        seen_t = true
+                    else:
+                        seen_f = true
+                case none:
+                    pass
+        else:
+            cscope.report(cx, diag.error("E-PATTERN", ast.pattern_span(a.pattern), "pattern does not match the scrutinee type " + types.show(st)))
+        cscope.push_scope(cx)
+        d = arm_block(cx, a)
+        all_div = all_div and d
+    exhaustive = st == types.Ty.bool_t and seen_t and seen_f
+    match else_body:
+        case some(b):
+            if exhaustive:
+                cscope.report(cx, diag.error("E-UNREACHABLE", b.span, "the else arm is unreachable"))
+            d = cstmt.block(cx, b.body)
+            return all_div and d
+        case none:
+            if not exhaustive:
+                cscope.report(cx, diag.fix(diag.error("E-MATCH-NONEXHAUSTIVE", at, "a match on " + types.show(st) + " needs an `else` arm"), "add_arms", "else"))
+                return false
+            return all_div

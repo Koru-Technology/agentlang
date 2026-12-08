@@ -1,0 +1,5 @@
+[project]
+name = "r02"
+
+[grants]
+main = ["log", "fs.read", "fs.write", "env", "proc", "clock"]

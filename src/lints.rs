@@ -275,24 +275,74 @@ fn tokens(s: &str) -> Vec<String> {
 }
 
 pub fn similarity(a: &str, b: &str) -> f64 {
-    let ta = tokens(a);
-    let tb = tokens(b);
-    let (ta, tb) = (&ta[..ta.len().min(500)], &tb[..tb.len().min(500)]);
+    let mut ids = HashMap::new();
+    let ta = token_ids(a, &mut ids);
+    let tb = token_ids(b, &mut ids);
+    lcs_ratio(&ta, &tb)
+}
+
+/// Tokens as interned ids, cut to the first 500 (what the similarity compares).
+fn token_ids(s: &str, ids: &mut HashMap<String, u32>) -> Vec<u32> {
+    let mut out: Vec<u32> = tokens(s)
+        .into_iter()
+        .map(|t| {
+            let n = ids.len() as u32;
+            *ids.entry(t).or_insert(n)
+        })
+        .collect();
+    out.truncate(500);
+    out
+}
+
+/// 2 * LCS / (|a| + |b|), with one DP row.
+fn lcs_ratio(ta: &[u32], tb: &[u32]) -> f64 {
     if ta.is_empty() || tb.is_empty() {
         return 0.0;
     }
-    let mut dp = vec![vec![0u16; tb.len() + 1]; ta.len() + 1];
-    for i in 1..=ta.len() {
+    let mut row = vec![0u16; tb.len() + 1];
+    for &x in ta {
+        let mut diag = 0u16;
         for j in 1..=tb.len() {
-            dp[i][j] = if ta[i - 1] == tb[j - 1] { dp[i - 1][j - 1] + 1 } else { dp[i - 1][j].max(dp[i][j - 1]) };
+            let up = row[j];
+            row[j] = if x == tb[j - 1] { diag + 1 } else { up.max(row[j - 1]) };
+            diag = up;
         }
     }
-    2.0 * dp[ta.len()][tb.len()] as f64 / (ta.len() + tb.len()) as f64
+    2.0 * row[tb.len()] as f64 / (ta.len() + tb.len()) as f64
+}
+
+/// Size of the multiset intersection of two sorted token lists: an upper bound on their LCS.
+fn bag_overlap(a: &[u32], b: &[u32]) -> usize {
+    let (mut i, mut j, mut n) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Equal => {
+                n += 1;
+                i += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+        }
+    }
+    n
+}
+
+struct Body {
+    path: String,
+    file: String,
+    span: Span,
+    hash: String,
+    /// full token count (before the 500 cut)
+    len: usize,
+    ids: Vec<u32>,
+    sorted: Vec<u32>,
 }
 
 pub fn duplicates(modules: &[&Module]) -> Vec<Diag> {
     let mut out = vec![];
-    let mut bodies: Vec<(String, String, String, Span, String)> = vec![]; // path, file, normalized, span, id
+    let mut ids: HashMap<String, u32> = HashMap::new();
+    let mut bodies: Vec<Body> = vec![];
     for m in modules {
         for it in &m.items {
             if let Item::Fn(f) = it {
@@ -300,41 +350,47 @@ pub fn duplicates(modules: &[&Module]) -> Vec<Diag> {
                     continue;
                 }
                 let nb = normalized_body(f);
-                if tokens(&nb).len() < 24 {
+                let len = tokens(&nb).len();
+                if len < 24 {
                     continue;
                 }
-                bodies.push((format!("{}.{}", m.path, f.name), m.file.clone(), nb, f.span, String::new()));
+                let tids = token_ids(&nb, &mut ids);
+                let mut sorted = tids.clone();
+                sorted.sort_unstable();
+                bodies.push(Body { path: format!("{}.{}", m.path, f.name), file: m.file.clone(), span: f.span, hash: hex_hash(&nb), len, ids: tids, sorted });
             }
         }
     }
     let mut by_hash: BTreeMap<String, usize> = BTreeMap::new();
     for (i, b) in bodies.iter().enumerate() {
-        let h = hex_hash(&b.2);
-        if let Some(&j) = by_hash.get(&h) {
+        if let Some(&j) = by_hash.get(&b.hash) {
             out.push(
-                Diag::error("E-DUPLICATE-BODY", b.3, format!("the body of `{}` is identical (after renaming locals) to `{}`", b.0, bodies[j].0))
-                    .in_file(&b.1)
-                    .symbol(format!("{}#{}", b.0, b.4))
-                    .fix(json!({"kind": "reuse", "text": format!("call {} instead of repeating its body", bodies[j].0)})),
+                Diag::error("E-DUPLICATE-BODY", b.span, format!("the body of `{}` is identical (after renaming locals) to `{}`", b.path, bodies[j].path))
+                    .in_file(&b.file)
+                    .symbol(format!("{}#", b.path))
+                    .fix(json!({"kind": "reuse", "text": format!("call {} instead of repeating its body", bodies[j].path)})),
             );
         } else {
-            by_hash.insert(h, i);
+            by_hash.insert(b.hash.clone(), i);
         }
     }
     for i in 0..bodies.len() {
         for j in 0..i {
-            if hex_hash(&bodies[i].2) == hex_hash(&bodies[j].2) {
+            let (a, b) = (&bodies[i], &bodies[j]);
+            if a.hash == b.hash || a.len < 40 || b.len < 40 {
                 continue;
             }
-            if tokens(&bodies[i].2).len() < 40 || tokens(&bodies[j].2).len() < 40 {
+            // the LCS is at most the shared token multiset: skip pairs that cannot reach 85%
+            let total = (a.ids.len() + b.ids.len()) as f64;
+            if 2.0 * a.ids.len().min(b.ids.len()) as f64 / total < 0.85 || 2.0 * bag_overlap(&a.sorted, &b.sorted) as f64 / total < 0.85 {
                 continue;
             }
-            let s = similarity(&bodies[i].2, &bodies[j].2);
+            let s = lcs_ratio(&a.ids, &b.ids);
             if s >= 0.85 {
                 out.push(
-                    Diag::warning("W-NEAR-DUPLICATE", bodies[i].3, format!("`{}` is {:.0}% similar to `{}`", bodies[i].0, s * 100.0, bodies[j].0))
-                        .in_file(&bodies[i].1)
-                        .symbol(format!("{}#{}", bodies[i].0, bodies[i].4))
+                    Diag::warning("W-NEAR-DUPLICATE", a.span, format!("`{}` is {:.0}% similar to `{}`", a.path, s * 100.0, b.path))
+                        .in_file(&a.file)
+                        .symbol(format!("{}#", a.path))
                         .note("consider one shared function with a parameter for the difference"),
                 );
             }

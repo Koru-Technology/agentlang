@@ -1,0 +1,9 @@
+module app.main
+
+fn pos(n: Int) -> Int:
+    requires n > 0
+    return n
+
+pub fn main():
+    print(str(pos(3)))
+    print(str(pos(-1)))

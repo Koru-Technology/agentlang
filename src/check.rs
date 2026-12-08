@@ -1419,6 +1419,16 @@ impl<'g> Cx<'g> {
                 }
             }
         }
+        // a constant followed by field reads
+        if let Some(k) = self.const_prefix(segs) {
+            let head = segs[..k].join(".");
+            self.facts.refs.insert(head.clone());
+            let mut t = self.g.consts[&head].ty.clone();
+            for f in &segs[k..] {
+                t = self.field_of(&t, f, span);
+            }
+            return t;
+        }
         if self.g.records.contains_key(&full) || self.g.enums.contains_key(&full) {
             self.report(Diag::error("E-TYPE-AS-VALUE", span, format!("`{}` is a type, not a value; construct a record with {}(field: value, ...)", full, full)));
             return Ty::Error;
@@ -1426,6 +1436,11 @@ impl<'g> Cx<'g> {
         // a field access on a qualified value, e.g. a const record (not supported) — or an unknown name
         self.unknown_name(segs, span);
         Ty::Error
+    }
+
+    /// The length of the longest proper prefix of `segs` that names a constant.
+    fn const_prefix(&self, segs: &[String]) -> Option<usize> {
+        (1..segs.len()).rev().find(|k| self.g.consts.contains_key(&segs[..*k].join(".")))
     }
 
     fn instantiate(&mut self, fi: &FnInfo) -> (Vec<(String, Ty, bool)>, Ty, EffSet) {
@@ -1580,6 +1595,23 @@ impl<'g> Cx<'g> {
                 let t = self.use_local(idx, span);
                 return self.call_value(&t, callee, args, span, &segs[0], id);
             }
+            let last = segs[segs.len() - 1].clone();
+            let recv_segs = segs[..segs.len() - 1].to_vec();
+            let rt = self.path_value(&recv_segs, callee.span, None);
+            let rz = self.zonk(&rt);
+            if self.has_field(&rz, &last) {
+                let ft = self.field_of(&rz, &last, span);
+                return self.call_value(&ft, callee, args, span, &segs.join("."), id);
+            }
+            let recv = Expr::synth(ExprKind::Path(recv_segs), callee.span);
+            return self.method_call(&recv, &rz, &last, args, span, exp, id);
+        }
+        // a method or function-valued field of a constant: `words.contains(w)`
+        let recv_is_const = segs.len() >= 2 && !self.g.fns.contains_key(&segs.join(".")) && {
+            let recv = &segs[..segs.len() - 1];
+            self.g.consts.contains_key(&recv.join(".")) || self.const_prefix(recv).is_some()
+        };
+        if recv_is_const {
             let last = segs[segs.len() - 1].clone();
             let recv_segs = segs[..segs.len() - 1].to_vec();
             let rt = self.path_value(&recv_segs, callee.span, None);
@@ -2615,6 +2647,7 @@ pub fn type_module(t: &Ty) -> Option<String> {
     Some(match t {
         Ty::Int => "std.int".into(),
         Ty::Float => "std.float".into(),
+        Ty::Bool => "std.bool".into(),
         Ty::Text => "std.text".into(),
         Ty::List(_) => "std.list".into(),
         Ty::Map(_, _) => "std.map".into(),
@@ -2697,7 +2730,7 @@ pub fn method_target(g: &Globals, t: &Ty, m: &str, nargs: usize) -> Option<Strin
         ("std.set", "discard" | "delete") => "remove".into(),
         ("std.set", "list" | "tolist") => "to_list".into(),
         ("std.option" | "std.result", "unwrap_or_default" | "get_or" | "or_else") => "unwrap_or".into(),
-        ("std.int" | "std.float", "str" | "to_string" | "toString") => "to_text".into(),
+        ("std.int" | "std.float" | "std.bool", "str" | "to_string" | "toString") => "to_text".into(),
         (_, x) => x.to_string(),
     };
     let path = format!("{}.{}", module, name);

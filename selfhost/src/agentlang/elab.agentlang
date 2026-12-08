@@ -1,0 +1,192 @@
+module agentlang.elab
+
+type ClosureElab:
+    params: List[ast.TypeExpr]
+    ret: ast.TypeExpr
+    effects: List[Text]
+
+type Elaboration:
+    why "what the checker inferred, applied before the program runs and written back by fix; keys are expression ids"
+    rewrites: Map[Int, ast.Expr]
+    let_types: Map[Int, ast.TypeExpr]
+    for_types: Map[Int, ast.TypeExpr]
+    closures: Map[Int, ClosureElab]
+    var_to_let: Set[Int]
+    fn_effects: Map[Text, List[Text]]
+    match_else: Map[Int, List[ctx.ElseVariant]]
+
+fn empty() -> Elaboration:
+    return Elaboration(rewrites: {}, let_types: {}, for_types: {}, closures: {}, var_to_let: std.set.new(), fn_effects: {}, match_else: {})
+
+fn merge[K, V](a: Map[K, V], b: Map[K, V]) -> Map[K, V]:
+    out = a
+    for k in b.keys():
+        out.insert(key: k, value: b.get(k).unwrap())
+    return out
+
+fn extend(a: Elaboration, b: Elaboration) -> Elaboration:
+    return Elaboration(rewrites: merge(a: a.rewrites, b: b.rewrites), let_types: merge(a: a.let_types, b: b.let_types), for_types: merge(a: a.for_types, b: b.for_types), closures: merge(a: a.closures, b: b.closures), var_to_let: a.var_to_let.union(b.var_to_let), fn_effects: merge(a: a.fn_effects, b: b.fn_effects), match_else: merge(a: a.match_else, b: b.match_else))
+
+fn apply_module(m: ast.Module, el: Elaboration) -> ast.Module:
+    why "apply the checker's elaboration: the loose source becomes the strict program that runs and that `fix` writes"
+    return ast.Module(path: m.path, file: m.file, items: m.items.map(fn(it): apply_item(m.path, it, el)), line_count: m.line_count)
+
+fn apply_lines(ls: List[ast.ExprLine], el: Elaboration) -> List[ast.ExprLine]:
+    return ls.map(fn(l): ast.ExprLine(value: expr(l.value, el), span: l.span))
+
+fn apply_item(mpath: Text, it: ast.Item, el: Elaboration) -> ast.Item:
+    match it:
+        case ast.Item.fn_item(f):
+            effs = f.effects
+            if f.effects_inferred:
+                effs = el.fn_effects.get(mpath + "." + f.name).unwrap_or(f.effects)
+            return ast.Item.fn_item(ast.FnDecl(public: f.public, name: f.name, tparams: f.tparams, params: f.params, ret: f.ret, ret_omitted: f.ret_omitted, why: f.why, allows: f.allows, effects: effs, effects_inferred: f.effects_inferred, effects_span: f.effects_span, requires: apply_lines(f.requires, el), ensures: apply_lines(f.ensures, el), examples: apply_lines(f.examples, el), body: block(f.body, el), span: f.span, begin_line: f.begin_line, end_line: f.end_line))
+        case ast.Item.type_item(t):
+            return ast.Item.type_item(ast.TypeDecl(public: t.public, name: t.name, tparams: t.tparams, why: t.why, fields: t.fields, invariants: apply_lines(t.invariants, el), span: t.span, end_line: t.end_line))
+        case ast.Item.const_item(c):
+            return ast.Item.const_item(ast.ConstDecl(public: c.public, name: c.name, ty: c.ty, value: expr(c.value, el), span: c.span))
+        case ast.Item.test_item(t):
+            return ast.Item.test_item(ast.TestDecl(is_property: t.is_property, name: t.name, covers: t.covers, foralls: t.foralls, lines: t.lines.map(fn(l): test_line(l, el)), span: t.span, end_line: t.end_line))
+        case ast.Item.enum_item(_):
+            return it
+
+fn test_line(l: ast.TestLine, el: Elaboration) -> ast.TestLine:
+    match l:
+        case ast.TestLine.let_line(name, ty, value, at):
+            return ast.TestLine.let_line(name: name, ty: or_type(ty, el.let_types, value.id), value: expr(value, el), span: at)
+        case ast.TestLine.expect_line(e, at):
+            return ast.TestLine.expect_line(e: expr(e, el), span: at)
+
+fn or_type(ty: Option[ast.TypeExpr], table: Map[Int, ast.TypeExpr], id: Int) -> Option[ast.TypeExpr]:
+    why "an annotation written in the source wins over the inferred one"
+    match ty:
+        case some(_):
+            return ty
+        case none:
+            return table.get(id)
+
+fn block(stmts: List[ast.Stmt], el: Elaboration) -> List[ast.Stmt]:
+    return stmts.map(fn(s): ast.Stmt(kind: stmt_kind(s.kind, el), span: s.span, end_line: s.end_line))
+
+fn opt_block(b: Option[ast.Block], el: Elaboration) -> Option[ast.Block]:
+    match b:
+        case some(x):
+            return some(ast.Block(body: block(x.body, el), span: x.span))
+        case none:
+            return none
+
+fn match_kind(scrutinee: ast.Expr, arms: List[ast.Arm], else_body: Option[ast.Block], el: Elaboration) -> ast.StmtKind:
+    why "`case _:` on an enum becomes one arm per remaining variant"
+    ras = arms.map(fn(a): ast.Arm(pattern: a.pattern, body: block(a.body, el), span: a.span))
+    eb = opt_block(else_body, el)
+    s2 = expr(scrutinee, el)
+    match el.match_else.get(scrutinee.id):
+        case some(rest):
+            match eb:
+                case some(b):
+                    extra = rest.map(fn(v): ast.Arm(pattern: ast.Pattern.variant_pat(path: v.path, fields: v.fields.map(fn(f): ast.PatField(field: f, bind: "_", span: b.span)), span: b.span), body: b.body, span: b.span))
+                    return ast.StmtKind.match_stmt(scrutinee: s2, arms: ras + extra, else_body: none)
+                case none:
+                    pass
+        case none:
+            pass
+    return ast.StmtKind.match_stmt(scrutinee: s2, arms: ras, else_body: eb)
+
+fn stmt_kind(k: ast.StmtKind, el: Elaboration) -> ast.StmtKind:
+    match k:
+        case ast.StmtKind.let_stmt(name, ty, value, mutable, implicit):
+            still_mut = mutable and not el.var_to_let.contains(value.id)
+            return ast.StmtKind.let_stmt(name: name, ty: or_type(ty, el.let_types, value.id), value: expr(value, el), mutable: still_mut, implicit: implicit)
+        case ast.StmtKind.assign(name, value):
+            return ast.StmtKind.assign(name: name, value: expr(value, el))
+        case ast.StmtKind.if_stmt(arms, else_body):
+            ras = arms.map(fn(a): ast.IfArm(test: expr(a.test, el), body: block(a.body, el), span: a.span))
+            return ast.StmtKind.if_stmt(arms: ras, else_body: opt_block(else_body, el))
+        case ast.StmtKind.match_stmt(scrutinee, arms, else_body):
+            return match_kind(scrutinee, arms, else_body, el)
+        case ast.StmtKind.for_stmt(loop_var, ty, iter, body):
+            match iter:
+                case ast.ForIter.over(e):
+                    return ast.StmtKind.for_stmt(var: loop_var, ty: or_type(ty, el.for_types, e.id), iter: ast.ForIter.over(expr(e, el)), body: block(body, el))
+                case ast.ForIter.range(lo, hi, inclusive):
+                    return ast.StmtKind.for_stmt(var: loop_var, ty: ty, iter: ast.ForIter.range(lo: expr(lo, el), hi: expr(hi, el), inclusive: inclusive), body: block(body, el))
+        case ast.StmtKind.while_stmt(cond, limit, body):
+            return ast.StmtKind.while_stmt(test: expr(cond, el), bound: expr(limit, el), body: block(body, el))
+        case ast.StmtKind.return_stmt(value):
+            match value:
+                case some(e):
+                    return ast.StmtKind.return_stmt(some(expr(e, el)))
+                case none:
+                    return k
+        case ast.StmtKind.expr_stmt(e):
+            return ast.StmtKind.expr_stmt(expr(e, el))
+        case ast.StmtKind.debug_stmt(e):
+            return ast.StmtKind.debug_stmt(expr(e, el))
+        case ast.StmtKind.ignore_stmt(value, reason):
+            return ast.StmtKind.ignore_stmt(value: expr(value, el), why: reason)
+        case _:
+            return k
+
+fn annotate_closure(e: ast.Expr, el: Elaboration) -> ast.Expr:
+    why "fill in a closure's parameter, return and effect types where the source left them out"
+    match e.kind:
+        case ast.ExprKind.closure(params, ret, effs, body):
+            match el.closures.get(e.id):
+                case some(c):
+                    ps: List[ast.ClosureParam] = []
+                    for i in 0..<len(params):
+                        p = params[i].unwrap()
+                        match c.params[i]:
+                            case some(t):
+                                ps.append(ast.ClosureParam(name: p.name, ty: some(p.ty.unwrap_or(t)), span: p.span))
+                            case none:
+                                ps.append(p)
+                    r2 = some(ret.unwrap_or(c.ret))
+                    e2 = some(effs.unwrap_or(c.effects))
+                    return ast.Expr(kind: ast.ExprKind.closure(params: ps, ret: r2, effects: e2, body: body), span: e.span, id: e.id)
+                case none:
+                    return e
+        case _:
+            return e
+
+fn expr(e: ast.Expr, el: Elaboration) -> ast.Expr:
+    e1 = annotate_closure(e, el)
+    e2 = e1
+    if e.id != 0:
+        match el.rewrites.get(e.id):
+            case some(r):
+                e2 = ast.Expr(kind: r.kind, span: e.span, id: r.id)
+            case none:
+                pass
+    return ast.Expr(kind: kind(e2.kind, el), span: e2.span, id: e2.id)
+
+fn kind(k: ast.ExprKind, el: Elaboration) -> ast.ExprKind:
+    match k:
+        case ast.ExprKind.list_lit(items):
+            return ast.ExprKind.list_lit(items.map(fn(x): expr(x, el)))
+        case ast.ExprKind.map_lit(entries):
+            return ast.ExprKind.map_lit(entries.map(fn(en): ast.MapEntry(key: expr(en.key, el), value: expr(en.value, el))))
+        case ast.ExprKind.field(b, name):
+            return ast.ExprKind.field(base: expr(b, el), name: name)
+        case ast.ExprKind.call(callee, args):
+            return ast.ExprKind.call(callee: expr(callee, el), args: args.map(fn(a): ast.Arg(name: a.name, value: expr(a.value, el), is_mut: a.is_mut, span: a.span)))
+        case ast.ExprKind.binary(op, l, r):
+            return ast.ExprKind.binary(op: op, left: expr(l, el), right: expr(r, el))
+        case ast.ExprKind.index(b, i):
+            return ast.ExprKind.index(base: expr(b, el), key: expr(i, el))
+        case ast.ExprKind.cond(c, a, b):
+            return ast.ExprKind.cond(test: expr(c, el), then: expr(a, el), other: expr(b, el))
+        case ast.ExprKind.not_op(x):
+            return ast.ExprKind.not_op(expr(x, el))
+        case ast.ExprKind.neg(x):
+            return ast.ExprKind.neg(expr(x, el))
+        case ast.ExprKind.try_op(x):
+            return ast.ExprKind.try_op(expr(x, el))
+        case ast.ExprKind.paren(x):
+            return ast.ExprKind.paren(expr(x, el))
+        case ast.ExprKind.old_val(x):
+            return ast.ExprKind.old_val(expr(x, el))
+        case ast.ExprKind.closure(params, ret, effs, body):
+            return ast.ExprKind.closure(params: params, ret: ret, effects: effs, body: expr(body, el))
+        case _:
+            return k

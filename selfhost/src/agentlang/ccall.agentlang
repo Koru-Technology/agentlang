@@ -1,0 +1,379 @@
+module agentlang.ccall
+
+fn has_field(g: globals.Globals, t: types.Ty, f: Text) -> Bool:
+    match t:
+        case types.Ty.named(p, _):
+            match g.records.get(p):
+                case some(r):
+                    return r.fields.any(fn(x): x.name == f)
+                case none:
+                    return false
+        case _:
+            return false
+
+fn check_rest(cx: mut ctx.Cx, args: List[ast.Arg]):
+    for a in args:
+        ignore(value: cexpr.expr(cx, a.value, none), why: "checked for their own errors")
+
+fn call(cx: mut ctx.Cx, callee: ast.Expr, args: List[ast.Arg], at: diag.Span, exp: Option[types.Ty], id: Int) -> types.Ty:
+    match callee.kind:
+        case ast.ExprKind.path(segs):
+            return call_path(cx, callee, segs, args, at, exp, id)
+        case ast.ExprKind.field(base, m):
+            bz = cunify.zonk(cx, cexpr.expr(cx, base, none))
+            if has_field(cx.g, bz, m):
+                return call_value(cx, cexpr.field_of(cx, bz, m, at), callee, args, at, "the function value", id)
+            return method_call(cx, base, bz, m, args, at, exp, id)
+        case _:
+            return call_value(cx, cexpr.expr(cx, callee, none), callee, args, at, "the function value", id)
+
+fn call_on_value(cx: mut ctx.Cx, callee: ast.Expr, segs: List[Text], args: List[ast.Arg], at: diag.Span, exp: Option[types.Ty], id: Int) -> types.Ty:
+    why "`recv.m(args)` where recv is a local or a constant: a function-valued field or a method"
+    last = segs.last().unwrap()
+    recv_segs = segs.slice(0, len(segs) - 1)
+    rz = cunify.zonk(cx, cexpr.path_value(cx, recv_segs, callee.span, none))
+    if has_field(cx.g, rz, last):
+        return call_value(cx, cexpr.field_of(cx, rz, last, at), callee, args, at, segs.join("."), id)
+    return method_call(cx, ast.synth(ast.ExprKind.path(recv_segs), callee.span), rz, last, args, at, exp, id)
+
+fn call_path(cx: mut ctx.Cx, callee: ast.Expr, segs: List[Text], args: List[ast.Arg], at: diag.Span, exp: Option[types.Ty], id: Int) -> types.Ty:
+    first = segs[0].unwrap()
+    match cscope.lookup(cx, first):
+        case some(idx):
+            if len(segs) == 1:
+                return call_value(cx, cscope.use_local(cx, idx), callee, args, at, first, id)
+            return call_on_value(cx, callee, segs, args, at, exp, id)
+        case none:
+            pass
+    full = segs.join(".")
+    if len(segs) >= 2 and not cx.g.fns.contains_key(full):
+        recv = segs.slice(0, len(segs) - 1)
+        if cx.g.consts.contains_key(recv.join(".")) or cexpr.const_prefix(cx.g, recv).is_some():
+            return call_on_value(cx, callee, segs, args, at, exp, id)
+    if len(segs) == 1 and not cx.g.fns.contains_key(first):
+        match builtin_call(cx, first, args, at, exp, id):
+            case some(t):
+                return t
+            case none:
+                pass
+    match cx.g.fns.get(full):
+        case some(fi):
+            return fn_call(cx, fi, callee, args, at, exp, id)
+        case none:
+            pass
+    match cx.g.records.get(full):
+        case some(r):
+            return record_call_ty(cx, r, callee, args, at, exp, id)
+        case none:
+            pass
+    if len(segs) >= 2:
+        match cx.g.enums.get(segs.slice(0, len(segs) - 1).join(".")):
+            case some(en):
+                return variant_call(cx, en, segs.last().unwrap(), callee, args, at, exp, id)
+            case none:
+                pass
+    cexpr.unknown_name(cx, segs, at)
+    check_rest(cx, args)
+    return types.Ty.error_t
+
+fn quiet_expect(cx: mut ctx.Cx, exp: Option[types.Ty], t: types.Ty):
+    match exp:
+        case some(x):
+            ignore(value: cunify.unify_quiet(cx, x, t), why: "the expected type only guides inference")
+        case none:
+            pass
+
+fn fn_call(cx: mut ctx.Cx, fi: globals.FnInfo, callee: ast.Expr, args: List[ast.Arg], at: diag.Span, exp: Option[types.Ty], id: Int) -> types.Ty:
+    cscope.add_ref(cx, fi.path)
+    inst = cunify.instantiate(cx, fi)
+    quiet_expect(cx, exp, inst.ret)
+    match cexpr.check_args(cx, fi.path, inst.params, args, at, fi.literal):
+        case some(named):
+            cexpr.record_call(cx, id, callee, named, at)
+        case none:
+            pass
+    cscope.require_effects(cx, inst.effects, at, "call to " + fi.path)
+    if fi.path == "std.taint.trust_unchecked":
+        reason = ""
+        for a in args:
+            if a.name == "why" and reason == "":
+                reason = printer.expr(a.value)
+        tp = cx.take_trust_points()
+        tp.append("line " + str(at.line) + ": " + reason)
+        cx.set_trust_points(tp)
+    return cunify.zonk(cx, inst.ret)
+
+fn record_call_ty(cx: mut ctx.Cx, r: globals.RecordInfo, callee: ast.Expr, args: List[ast.Arg], at: diag.Span, exp: Option[types.Ty], id: Int) -> types.Ty:
+    if r.opaque:
+        cscope.report(cx, diag.error("E-OPAQUE", at, r.path + " cannot be constructed directly; see `agentlang ask std " + r.mpath + "`"))
+        return types.Ty.error_t
+    cscope.add_ref(cx, r.path)
+    tmap = cunify.fresh_map(cx, r.tparams)
+    params = r.fields.map(fn(f): globals.PInfo(name: f.name, ty: cunify.subst_params(f.ty, tmap, {}), is_mut: false))
+    t = types.Ty.named(r.path, r.tparams.map(fn(tp): tmap.get(tp).unwrap()))
+    quiet_expect(cx, exp, t)
+    match cexpr.check_args(cx, r.path, params, args, at, []):
+        case some(named):
+            cexpr.record_call(cx, id, callee, named, at)
+        case none:
+            pass
+    return cunify.zonk(cx, t)
+
+fn variant_call(cx: mut ctx.Cx, en: globals.EnumInfo, vn: Text, callee: ast.Expr, args: List[ast.Arg], at: diag.Span, exp: Option[types.Ty], id: Int) -> types.Ty:
+    cscope.add_ref(cx, en.path)
+    tmap = cunify.fresh_map(cx, en.tparams)
+    t = types.Ty.named(en.path, en.tparams.map(fn(tp): tmap.get(tp).unwrap()))
+    quiet_expect(cx, exp, t)
+    full = en.path + "." + vn
+    for v in en.variants:
+        if v.name == vn:
+            if v.fields.is_empty():
+                cscope.report(cx, diag.replace_fix(diag.error("E-VARIANT-ARGS", at, "variant `" + full + "` has no fields: write it without parentheses"), full))
+                return types.Ty.error_t
+            params = v.fields.map(fn(f): globals.PInfo(name: f.name, ty: cunify.subst_params(f.ty, tmap, {}), is_mut: false))
+            match cexpr.check_args(cx, full, params, args, at, []):
+                case some(named):
+                    cexpr.record_call(cx, id, callee, named, at)
+                case none:
+                    pass
+            return cunify.zonk(cx, t)
+    cexpr.no_variant(cx, en, vn, at)
+    return types.Ty.error_t
+
+fn path_expr(path: Text, at: diag.Span) -> ast.Expr:
+    return ast.synth(ast.ExprKind.path(path.split(".")), at)
+
+fn option_inner(t: types.Ty) -> Option[types.Ty]:
+    match t:
+        case types.Ty.named(p, targs):
+            if p == types.option_path and len(targs) == 1:
+                return targs[0]
+            return none
+        case _:
+            return none
+
+fn method_call(cx: mut ctx.Cx, recv: ast.Expr, rt0: types.Ty, m: Text, args: List[ast.Arg], at: diag.Span, exp: Option[types.Ty], id: Int) -> types.Ty:
+    why "`recv.m(args)`: the function `m` of the receiver type's module, with the receiver as the first parameter of a matching type"
+    rt = cunify.zonk(cx, rt0)
+    if types.has_error(rt):
+        check_rest(cx, args)
+        return types.Ty.error_t
+    match cops.method_target(cx.g, rt, m, len(args)):
+        case some(path):
+            return method_found(cx, recv, rt, path, args, at, exp, id)
+        case none:
+            return method_missing(cx, recv, rt, m, args, at, exp, id)
+
+fn method_missing(cx: mut ctx.Cx, recv: ast.Expr, rt: types.Ty, m: Text, args: List[ast.Arg], at: diag.Span, exp: Option[types.Ty], id: Int) -> types.Ty:
+    # `parts[1].lower()`: the method belongs to the value inside an Option
+    match option_inner(rt):
+        case some(inner):
+            if cops.method_target(cx.g, inner, m, len(args)).is_some():
+                return method_call(cx, cscope.unwrapped(cx, recv), inner, m, args, at, exp, id)
+        case none:
+            pass
+    # `orders.status_label(s)` where a local is also called `orders`: the module's function
+    match recv.kind:
+        case ast.ExprKind.path(segs):
+            if len(segs) == 1:
+                suffix = "." + segs[0].unwrap() + "." + m
+                hits = cx.g.fns.keys().filter(fn(k): not k.starts_with("std.") and k.ends_with(suffix))
+                if len(hits) == 1:
+                    callee = path_expr(hits[0].unwrap(), at)
+                    t = call(cx, callee, args, at, exp, id)
+                    if id != 0 and not cx.rewrites.contains_key(id):
+                        cexpr.record_call(cx, id, callee, args, at)
+                    return t
+        case _:
+            pass
+    tm = cops.type_module(rt)
+    avail = cx.g.fns.values().filter(fn(f): some(f.mpath) == tm).map(fn(f): diag.last_seg(f.path)).sort()
+    near = diag.nearest(m, avail, 2)
+    d = diag.error("E-METHOD-UNKNOWN", at, types.show(rt) + " has no function `" + m + "`")
+    match tm:
+        case some(md):
+            d = diag.note(d, "functions for " + types.show(rt) + ": " + avail.join(", ") + " (see `agentlang ask " + md + "`)")
+        case none:
+            pass
+    if not near.is_empty():
+        d = diag.replace_fix(d, near[0].unwrap())
+    cscope.report(cx, d)
+    check_rest(cx, args)
+    return types.Ty.error_t
+
+fn receiver_index(cx: mut ctx.Cx, params: List[globals.PInfo], rt: types.Ty) -> Int:
+    for i in 0..<len(params):
+        if cunify.unify_quiet(cx, params[i].unwrap().ty, rt):
+            return i
+    return 0
+
+fn method_found(cx: mut ctx.Cx, recv: ast.Expr, rt: types.Ty, path: Text, args: List[ast.Arg], at: diag.Span, exp: Option[types.Ty], id: Int) -> types.Ty:
+    fi = cx.g.fns.get(path).unwrap()
+    cscope.add_ref(cx, path)
+    inst = cunify.instantiate(cx, fi)
+    ri = receiver_index(cx, inst.params, rt)
+    if inst.params.is_empty():
+        cscope.report(cx, diag.error("E-METHOD-UNKNOWN", at, path + " takes no arguments; call it as " + path + "()"))
+        return types.Ty.error_t
+    rp = inst.params[ri].unwrap()
+    if not cunify.unify(cx, rp.ty, rt):
+        cscope.mismatch(cx, rp.ty, rt, some(recv), recv.span)
+    recv_arg = ast.Arg(name: rp.name, value: recv, is_mut: rp.is_mut, span: recv.span)
+    if rp.is_mut:
+        cexpr.check_mut_arg(cx, recv_arg, "` is modified here but is not mutable; declare it with `var`", "this call modifies its argument, which must be the name of a `var` local or a `mut` parameter")
+    rest: List[globals.PInfo] = []
+    for i in 0..<len(inst.params):
+        if i != ri:
+            rest.append(inst.params[i].unwrap())
+    quiet_expect(cx, exp, inst.ret)
+    named = cexpr.check_args(cx, path, rest, args, at, fi.literal).unwrap_or(args)
+    cscope.require_effects(cx, inst.effects, at, "call to " + path)
+    all = ([recv_arg] + named).sort_by(fn(a): cexpr.param_pos(inst.params, a.name))
+    cexpr.record_call(cx, id, path_expr(path, at), all, at)
+    return cunify.zonk(cx, inst.ret)
+
+const builtin_names: List[Text] = ["len", "abs", "sum", "min", "max", "sorted", "reversed", "str", "float", "int", "print", "range"]
+
+fn builtin_method(name: Text, is_text: Bool) -> Text:
+    if name == "sorted":
+        return "sort"
+    if name == "reversed":
+        return "reverse"
+    if name == "str":
+        return "to_text"
+    if name == "float":
+        return "parse_float" if is_text else "to_float"
+    if name == "int":
+        return "parse_int" if is_text else "truncate"
+    return name
+
+fn with_name(a: ast.Arg, n: Text) -> ast.Arg:
+    return ast.Arg(name: n, value: a.value, is_mut: a.is_mut, span: a.span)
+
+fn builtin_call(cx: mut ctx.Cx, name: Text, args: List[ast.Arg], at: diag.Span, exp: Option[types.Ty], id: Int) -> Option[types.Ty]:
+    why "familiar free functions: len, str, abs, sum, min, max, sorted, reversed, print, range, float, int"
+    if not builtin_names.contains(name):
+        return none
+    if args.is_empty():
+        cscope.report(cx, diag.error("E-ARG-MISSING", at, "`" + name + "` needs an argument"))
+        return some(types.Ty.error_t)
+    if name == "print":
+        callee = path_expr("std.io.print", at)
+        t = call(cx, callee, args, at, exp, id)
+        if not cx.rewrites.contains_key(id):
+            cexpr.record_call(cx, id, callee, args.map(fn(a): with_name(a, "text")), at)
+        return some(t)
+    if name == "range":
+        callee = path_expr("std.list.range", at)
+        a2 = args
+        if len(a2) == 1:
+            a2 = [ast.Arg(name: "", value: ast.synth(ast.ExprKind.int_lit(0), at), is_mut: false, span: at)] + a2
+        t = call(cx, callee, a2, at, exp, 0)
+        named: List[ast.Arg] = []
+        for i in 0..<std.int.min(len(a2), 2):
+            named.append(with_name(a2[i].unwrap(), ["from", "to"][i].unwrap()))
+        cexpr.record_call(cx, id, callee, named, at)
+        return some(t)
+    recv = args[0].unwrap().value
+    rt = cexpr.expr(cx, recv, none)
+    # `int(parts[2])`: the builtin applies to the value inside an Option
+    match option_inner(cunify.zonk(cx, rt)):
+        case some(inner):
+            if not types.is_var(inner):
+                recv = cscope.unwrapped(cx, recv)
+                rt = inner
+        case none:
+            pass
+    is_text = cunify.zonk(cx, rt) == types.Ty.text_t
+    if name == "str" and is_text and len(args) == 1:
+        cscope.add_rewrite(cx, id, cx.rewrites.get(recv.id).unwrap_or(recv))
+        return some(types.Ty.text_t)
+    return some(method_call(cx, recv, rt, builtin_method(name, is_text), args.slice(1, len(args)), at, exp, id))
+
+fn index(cx: mut ctx.Cx, b: ast.Expr, i: ast.Expr, at: diag.Span, id: Int) -> types.Ty:
+    why "`xs[i]` and `m[k]`: an Option, like std.list.get / std.map.get"
+    bz = cunify.zonk(cx, cexpr.expr(cx, b, none))
+    path = ""
+    p0 = ""
+    p1 = ""
+    out = types.Ty.error_t
+    match bz:
+        case types.Ty.list_t(el):
+            ignore(value: cscope.check_expr(cx, i, types.Ty.int_t), why: "an index is an Int")
+            path = "std.list.get"
+            p0 = "xs"
+            p1 = "index"
+            out = types.option_of(el)
+        case types.Ty.map_t(k, v):
+            ignore(value: cscope.check_expr(cx, i, k), why: "a key has the map's key type")
+            path = "std.map.get"
+            p0 = "m"
+            p1 = "key"
+            out = types.option_of(v)
+        case types.Ty.error_t:
+            ignore(value: cexpr.expr(cx, i, none), why: "checked for its own errors")
+            return types.Ty.error_t
+        case types.Ty.text_t:
+            ignore(value: cexpr.expr(cx, i, none), why: "checked for its own errors")
+            cscope.report(cx, diag.error("E-TYPE", at, "Text is not indexed; use std.text.char_at(text: t, index: i), which returns an Option"))
+            return types.Ty.error_t
+        case _:
+            ignore(value: cexpr.expr(cx, i, none), why: "checked for its own errors")
+            cscope.report(cx, diag.error("E-TYPE", at, types.show(bz) + " cannot be indexed; only List and Map can"))
+            return types.Ty.error_t
+    cscope.add_ref(cx, path)
+    args = [ast.Arg(name: p0, value: b, is_mut: false, span: b.span), ast.Arg(name: p1, value: i, is_mut: false, span: i.span)]
+    cexpr.record_call(cx, id, path_expr(path, at), args, at)
+    return out
+
+fn call_value(cx: mut ctx.Cx, t: types.Ty, callee: ast.Expr, args: List[ast.Arg], at: diag.Span, what: Text, id: Int) -> types.Ty:
+    tz = cunify.zonk(cx, t)
+    match tz:
+        case types.Ty.fn_t(f):
+            params = f.params.map(fn(p): globals.PInfo(name: p.name, ty: p.ty, is_mut: false))
+            given = args.map(fn(a): a.name)
+            want = f.params.map(fn(p): p.name)
+            if len(given) == len(want) and given != want and not given.any(fn(g): g.is_empty()) and given.sort() == want.sort():
+                cscope.report(cx, diag.error("E-ARG-ORDER", at, "arguments to a function value follow its type's parameter order: " + want.join(", ")))
+            match cexpr.check_args(cx, what, params, args, at, []):
+                case some(named):
+                    cexpr.record_call(cx, id, callee, named, at)
+                case none:
+                    pass
+            cscope.require_effects(cx, f.effects, at, "call to " + what)
+            return f.ret
+        case types.Ty.error_t:
+            return types.Ty.error_t
+        case _:
+            cscope.report(cx, diag.error("E-TYPE", at, "`" + what + "` has type " + types.show(tz) + " and cannot be called"))
+            return types.Ty.error_t
+
+fn try_expr(cx: mut ctx.Cx, x: ast.Expr, at: diag.Span, id: Int) -> types.Ty:
+    t = cunify.zonk(cx, cexpr.expr(cx, x, none))
+    ret = cunify.zonk(cx, cx.ret)
+    if t == types.Ty.error_t:
+        return types.Ty.error_t
+    a = types.named_args(t)
+    ra = types.named_args(ret)
+    if types.is_named(t, types.result_path) and types.is_named(ret, types.result_path):
+        a1 = cunify.zonk(cx, a[1].unwrap())
+        if cunify.zonk(cx, ra[1].unwrap()) == types.Ty.text_t and a1 != types.Ty.text_t and not types.is_var(a1):
+            # errors become Text when the function's errors are Text: `int(s)?`
+            if id != 0:
+                conv = cscope.call_expr("std.result.err_text", [ast.Arg(name: "r", value: x, is_mut: false, span: at)], at)
+                cscope.add_rewrite(cx, id, ast.synth(ast.ExprKind.try_op(conv), at))
+            cscope.add_ref(cx, "std.result.err_text")
+            return a[0].unwrap()
+        if not cunify.unify(cx, ra[1].unwrap(), a[1].unwrap()):
+            d = diag.error("E-TRY-ERROR-TYPE", at, "`?` propagates error type " + types.show(cunify.zonk(cx, a[1].unwrap())) + " but the function returns errors of type " + types.show(cunify.zonk(cx, ra[1].unwrap())))
+            cscope.report(cx, diag.note(d, "the error types must match exactly: `match` the value and wrap the error in your own error variant"))
+        return a[0].unwrap()
+    if types.is_named(t, types.option_path) and types.is_named(ret, types.option_path):
+        return a[0].unwrap()
+    if types.is_named(t, types.result_path) or types.is_named(t, types.option_path):
+        what = "Result" if types.is_named(t, types.result_path) else "Option"
+        d = diag.error("E-TRY-CONTEXT", at, "`?` on a " + what + " needs the enclosing function to return a " + what + " too; it returns " + types.show(ret))
+        cscope.report(cx, diag.note(d, "use `match` to handle both cases here"))
+        return types.Ty.error_t
+    cscope.report(cx, diag.error("E-TYPE", at, "`?` needs a std.result.Result or std.option.Option, found " + types.show(t)))
+    return types.Ty.error_t

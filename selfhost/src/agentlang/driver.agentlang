@@ -1,0 +1,88 @@
+module agentlang.driver
+
+type Analysis:
+    project: project.Project
+    std_mods: List[ast.Module]
+    g: globals.Globals
+    out: citem.CheckOutput
+    diags: List[diag.Diag]
+
+fn eff_set_of(items: List[Text]) -> types.EffSet:
+    labels: Set[Text] = set.new()
+    vars: Set[Text] = set.new()
+    for i in items:
+        if printer.is_effect_var(i):
+            vars.add(i)
+        else:
+            labels.add(i)
+    return types.EffSet(labels: labels, vars: vars)
+
+fn with_inferred(g: globals.Globals, fx: Map[Text, List[Text]]) -> globals.Globals:
+    why "the globals with each effect-inferred function's effects set to what its body used"
+    fns = g.fns
+    for path in fx.keys():
+        match fns.get(path):
+            case some(fi):
+                es = eff_set_of(fx.get(path).unwrap_or([]))
+                fns[path] = globals.FnInfo(path: fi.path, mpath: fi.mpath, tparams: fi.tparams, evars: fi.evars, params: fi.params, ret: fi.ret, effects: es, public: fi.public, is_std: fi.is_std, literal: fi.literal, doc: fi.doc, file: fi.file, span: fi.span)
+            case none:
+                pass
+    return globals.Globals(fns: fns, records: g.records, enums: g.enums, consts: g.consts, roots: g.roots)
+
+fn effects_changed(g: globals.Globals, fx: Map[Text, List[Text]]) -> Bool:
+    for path in fx.keys():
+        match g.fns.get(path):
+            case some(fi):
+                if fi.effects != eff_set_of(fx.get(path).unwrap_or([])):
+                    return true
+            case none:
+                pass
+    return false
+
+fn module_of_rel(rel: Text) -> Text:
+    why "src/a/b.agentlang names module a.b"
+    s = rel
+    if s.starts_with("src/"):
+        s = s.slice(4, len(s))
+    if s.ends_with(".agentlang"):
+        s = s.slice(0, len(s) - 10)
+    return s.replace("/", ".")
+
+fn is_cascade(d: diag.Diag, broken: List[Text]) -> Bool:
+    why "unknown-name errors that point into a module with a parse error are consequences, not causes"
+    codes = ["E-NAME-UNKNOWN", "E-COVERS", "E-TYPE-UNKNOWN", "E-UNUSED-ITEM"]
+    if not codes.contains(d.code):
+        return false
+    return broken.any(fn(m): d.message.contains("`" + m + ".") or d.message.contains(" " + m + "."))
+
+fn analyze(root: Text) -> Analysis:
+    effects {fs.read}
+    proj = project.load(root)
+    parsed = project.modules(proj)
+    std_mods = project.std_modules(proj.next_id).modules
+    names = resolve.build_names(parsed, std_mods)
+    mods = parsed.map(fn(m): resolve.resolve_module(m, names))
+    built = gbuild.build_globals(mods, std_mods)
+    g = built.g
+    out = citem.check_project(g, mods)
+    rounds = 0
+    while rounds < 6 and effects_changed(g, out.elab.fn_effects) bound 6:
+        g = with_inferred(g, out.elab.fn_effects)
+        out = citem.check_project(g, mods)
+        rounds = rounds + 1
+    files: List[project.SourceFile] = []
+    i = 0
+    for f in proj.files:
+        match f.module:
+            case some(_):
+                files.append(project.SourceFile(rel: f.rel, text: f.text, module: some(elab.apply_module(mods[i].unwrap(), out.elab))))
+                i = i + 1
+            case none:
+                files.append(f)
+    broken = proj.files.filter(fn(f): proj.diags.any(fn(d): d.file == f.rel and d.is_error)).map(fn(f): module_of_rel(f.rel))
+    diags = proj.diags + (built.diags + out.diags).filter(fn(d): not is_cascade(d, broken))
+    p2 = project.Project(root: proj.root, files: files, diags: proj.diags, next_id: proj.next_id)
+    return Analysis(project: p2, std_mods: std_mods, g: g, out: out, diags: diags)
+
+fn blocking(a: Analysis) -> Bool:
+    return a.diags.any(fn(d): d.is_error and citem.is_blocking(d.code))

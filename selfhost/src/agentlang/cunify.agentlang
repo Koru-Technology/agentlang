@@ -1,0 +1,471 @@
+module agentlang.cunify
+
+type Inst:
+    params: List[globals.PInfo]
+    ret: types.Ty
+    effects: types.EffSet
+
+fn fresh(cx: mut ctx.Cx) -> types.Ty:
+    s = ctx.take_subst(cx: mut cx)
+    s.push(none)
+    n = s.len() - 1
+    ctx.set_subst(cx: mut cx, v: s)
+    return types.Ty.tvar(n)
+
+fn fresh_evar(cx: mut ctx.Cx) -> Text:
+    n = cx.next_evar + 1
+    ctx.set_next_evar(cx: mut cx, v: n)
+    return "'e" ++ n.to_text()
+
+fn bind(cx: mut ctx.Cx, x: Int, t: types.Ty):
+    s = ctx.take_subst(cx: mut cx)
+    s.set_at(index: x, value: some(t))
+    ctx.set_subst(cx: mut cx, v: s)
+
+fn bind_eff(cx: mut ctx.Cx, f: Text, extra: types.EffSet):
+    m = ctx.take_eff_bind(cx: mut cx)
+    m.insert(key: f, value: types.eff_union(a: m.get_or(key: f, default: types.no_effects()), b: extra))
+    ctx.set_eff_bind(cx: mut cx, v: m)
+
+fn zonk(cx: ctx.Cx, t: types.Ty) -> types.Ty:
+    match t:
+        case types.Ty.tvar(v):
+            match cx.subst.get(v).unwrap_or(none):
+                case some(x):
+                    return zonk(cx: cx, t: x)
+                case none:
+                    return t
+        case types.Ty.list_t(x):
+            return types.Ty.list_t(zonk(cx: cx, t: x))
+        case types.Ty.set_t(x):
+            return types.Ty.set_t(zonk(cx: cx, t: x))
+        case types.Ty.untrusted(x):
+            return types.Ty.untrusted(zonk(cx: cx, t: x))
+        case types.Ty.map_t(key: k, value: v):
+            return types.Ty.map_t(key: zonk(cx: cx, t: k), value: zonk(cx: cx, t: v))
+        case types.Ty.named(path: p, args: args):
+            if args.is_empty():
+                return t
+            return types.Ty.named(path: p, args: args.map(fn(a): zonk(cx: cx, t: a)))
+        case types.Ty.fn_t(f):
+            ps = f.params.map(fn(p): types.TyField(name: p.name, ty: zonk(cx: cx, t: p.ty)))
+            return types.Ty.fn_t(types.FnTy(params: ps, ret: zonk(cx: cx, t: f.ret), effects: zonk_eff(cx: cx, e: f.effects)))
+        case types.Ty.int_t:
+            return t
+        case types.Ty.float_t:
+            return t
+        case types.Ty.bool_t:
+            return t
+        case types.Ty.text_t:
+            return t
+        case types.Ty.bytes_t:
+            return t
+        case types.Ty.unit_t:
+            return t
+        case types.Ty.param(_):
+            return t
+        case types.Ty.error_t:
+            return t
+
+fn zonk_eff(cx: ctx.Cx, e: types.EffSet) -> types.EffSet:
+    labels = e.labels
+    vars: Set[Text] = std.set.new()
+    for v in e.vars.to_list():
+        if v.starts_with("'"):
+            match cx.eff_bind.get(v):
+                case some(b):
+                    z = zonk_eff(cx: cx, e: b)
+                    labels = labels.union(z.labels)
+                    vars = vars.union(z.vars)
+                case none:
+                    vars.insert(v)
+        else:
+            vars.insert(v)
+    return types.EffSet(labels: labels, vars: vars)
+
+fn final_eff(cx: ctx.Cx, e: types.EffSet) -> types.EffSet:
+    z = zonk_eff(cx: cx, e: e)
+    return types.EffSet(labels: z.labels, vars: z.vars.to_list().filter(fn(v): not v.starts_with("'")).from_list())
+
+fn unify_all(cx: mut ctx.Cx, xs: List[types.Ty], ys: List[types.Ty]) -> Bool:
+    if xs.len() != ys.len():
+        return false
+    for i in 0..<xs.len():
+        if not unify(cx: mut cx, exp: xs.get(i).unwrap(), act: ys.get(i).unwrap()):
+            return false
+    return true
+
+fn unify(cx: mut ctx.Cx, exp: types.Ty, act: types.Ty) -> Bool:
+    why "Unify `exp` (expected) with `act` (actual). Effects are directional: act is within exp."
+    a = zonk(cx: cx, t: exp)
+    b = zonk(cx: cx, t: act)
+    if a == types.Ty.error_t or b == types.Ty.error_t:
+        return true
+    match a:
+        case types.Ty.tvar(x):
+            if b != a:
+                bind(cx: mut cx, x: x, t: b)
+            return true
+        case types.Ty.int_t:
+            pass
+        case types.Ty.float_t:
+            pass
+        case types.Ty.bool_t:
+            pass
+        case types.Ty.text_t:
+            pass
+        case types.Ty.bytes_t:
+            pass
+        case types.Ty.unit_t:
+            pass
+        case types.Ty.list_t(_):
+            pass
+        case types.Ty.map_t(key: _, value: _):
+            pass
+        case types.Ty.set_t(_):
+            pass
+        case types.Ty.untrusted(_):
+            pass
+        case types.Ty.named(path: _, args: _):
+            pass
+        case types.Ty.fn_t(_):
+            pass
+        case types.Ty.param(_):
+            pass
+        case types.Ty.error_t:
+            pass
+    match b:
+        case types.Ty.tvar(y):
+            bind(cx: mut cx, x: y, t: a)
+            return true
+        case types.Ty.int_t:
+            pass
+        case types.Ty.float_t:
+            pass
+        case types.Ty.bool_t:
+            pass
+        case types.Ty.text_t:
+            pass
+        case types.Ty.bytes_t:
+            pass
+        case types.Ty.unit_t:
+            pass
+        case types.Ty.list_t(_):
+            pass
+        case types.Ty.map_t(key: _, value: _):
+            pass
+        case types.Ty.set_t(_):
+            pass
+        case types.Ty.untrusted(_):
+            pass
+        case types.Ty.named(path: _, args: _):
+            pass
+        case types.Ty.fn_t(_):
+            pass
+        case types.Ty.param(_):
+            pass
+        case types.Ty.error_t:
+            pass
+    return unify_shapes(cx: mut cx, a: a, b: b)
+
+fn unify_shapes(cx: mut ctx.Cx, a: types.Ty, b: types.Ty) -> Bool:
+    match a:
+        case types.Ty.list_t(x):
+            match b:
+                case types.Ty.list_t(y):
+                    return unify(cx: mut cx, exp: x, act: y)
+                case types.Ty.int_t:
+                    return false
+                case types.Ty.float_t:
+                    return false
+                case types.Ty.bool_t:
+                    return false
+                case types.Ty.text_t:
+                    return false
+                case types.Ty.bytes_t:
+                    return false
+                case types.Ty.unit_t:
+                    return false
+                case types.Ty.map_t(key: _, value: _):
+                    return false
+                case types.Ty.set_t(_):
+                    return false
+                case types.Ty.untrusted(_):
+                    return false
+                case types.Ty.named(path: _, args: _):
+                    return false
+                case types.Ty.fn_t(_):
+                    return false
+                case types.Ty.param(_):
+                    return false
+                case types.Ty.tvar(_):
+                    return false
+                case types.Ty.error_t:
+                    return false
+        case types.Ty.set_t(x):
+            match b:
+                case types.Ty.set_t(y):
+                    return unify(cx: mut cx, exp: x, act: y)
+                case types.Ty.int_t:
+                    return false
+                case types.Ty.float_t:
+                    return false
+                case types.Ty.bool_t:
+                    return false
+                case types.Ty.text_t:
+                    return false
+                case types.Ty.bytes_t:
+                    return false
+                case types.Ty.unit_t:
+                    return false
+                case types.Ty.list_t(_):
+                    return false
+                case types.Ty.map_t(key: _, value: _):
+                    return false
+                case types.Ty.untrusted(_):
+                    return false
+                case types.Ty.named(path: _, args: _):
+                    return false
+                case types.Ty.fn_t(_):
+                    return false
+                case types.Ty.param(_):
+                    return false
+                case types.Ty.tvar(_):
+                    return false
+                case types.Ty.error_t:
+                    return false
+        case types.Ty.untrusted(x):
+            match b:
+                case types.Ty.untrusted(y):
+                    return unify(cx: mut cx, exp: x, act: y)
+                case types.Ty.int_t:
+                    return false
+                case types.Ty.float_t:
+                    return false
+                case types.Ty.bool_t:
+                    return false
+                case types.Ty.text_t:
+                    return false
+                case types.Ty.bytes_t:
+                    return false
+                case types.Ty.unit_t:
+                    return false
+                case types.Ty.list_t(_):
+                    return false
+                case types.Ty.map_t(key: _, value: _):
+                    return false
+                case types.Ty.set_t(_):
+                    return false
+                case types.Ty.named(path: _, args: _):
+                    return false
+                case types.Ty.fn_t(_):
+                    return false
+                case types.Ty.param(_):
+                    return false
+                case types.Ty.tvar(_):
+                    return false
+                case types.Ty.error_t:
+                    return false
+        case types.Ty.map_t(key: k1, value: v1):
+            match b:
+                case types.Ty.map_t(key: k2, value: v2):
+                    return unify(cx: mut cx, exp: k1, act: k2) and unify(cx: mut cx, exp: v1, act: v2)
+                case types.Ty.int_t:
+                    return false
+                case types.Ty.float_t:
+                    return false
+                case types.Ty.bool_t:
+                    return false
+                case types.Ty.text_t:
+                    return false
+                case types.Ty.bytes_t:
+                    return false
+                case types.Ty.unit_t:
+                    return false
+                case types.Ty.list_t(_):
+                    return false
+                case types.Ty.set_t(_):
+                    return false
+                case types.Ty.untrusted(_):
+                    return false
+                case types.Ty.named(path: _, args: _):
+                    return false
+                case types.Ty.fn_t(_):
+                    return false
+                case types.Ty.param(_):
+                    return false
+                case types.Ty.tvar(_):
+                    return false
+                case types.Ty.error_t:
+                    return false
+        case types.Ty.named(path: p1, args: a1):
+            match b:
+                case types.Ty.named(path: p2, args: a2):
+                    return p1 == p2 and unify_all(cx: mut cx, xs: a1, ys: a2)
+                case types.Ty.int_t:
+                    return false
+                case types.Ty.float_t:
+                    return false
+                case types.Ty.bool_t:
+                    return false
+                case types.Ty.text_t:
+                    return false
+                case types.Ty.bytes_t:
+                    return false
+                case types.Ty.unit_t:
+                    return false
+                case types.Ty.list_t(_):
+                    return false
+                case types.Ty.map_t(key: _, value: _):
+                    return false
+                case types.Ty.set_t(_):
+                    return false
+                case types.Ty.untrusted(_):
+                    return false
+                case types.Ty.fn_t(_):
+                    return false
+                case types.Ty.param(_):
+                    return false
+                case types.Ty.tvar(_):
+                    return false
+                case types.Ty.error_t:
+                    return false
+        case types.Ty.fn_t(f1):
+            match b:
+                case types.Ty.fn_t(f2):
+                    return unify_fns(cx: mut cx, f1: f1, f2: f2)
+                case types.Ty.int_t:
+                    return false
+                case types.Ty.float_t:
+                    return false
+                case types.Ty.bool_t:
+                    return false
+                case types.Ty.text_t:
+                    return false
+                case types.Ty.bytes_t:
+                    return false
+                case types.Ty.unit_t:
+                    return false
+                case types.Ty.list_t(_):
+                    return false
+                case types.Ty.map_t(key: _, value: _):
+                    return false
+                case types.Ty.set_t(_):
+                    return false
+                case types.Ty.untrusted(_):
+                    return false
+                case types.Ty.named(path: _, args: _):
+                    return false
+                case types.Ty.param(_):
+                    return false
+                case types.Ty.tvar(_):
+                    return false
+                case types.Ty.error_t:
+                    return false
+        case types.Ty.int_t:
+            return a == b
+        case types.Ty.float_t:
+            return a == b
+        case types.Ty.bool_t:
+            return a == b
+        case types.Ty.text_t:
+            return a == b
+        case types.Ty.bytes_t:
+            return a == b
+        case types.Ty.unit_t:
+            return a == b
+        case types.Ty.param(_):
+            return a == b
+        case types.Ty.tvar(_):
+            return a == b
+        case types.Ty.error_t:
+            return a == b
+
+fn unify_fns(cx: mut ctx.Cx, f1: types.FnTy, f2: types.FnTy) -> Bool:
+    if f1.params.len() != f2.params.len():
+        return false
+    for i in 0..<f1.params.len():
+        if not unify(cx: mut cx, exp: f2.params.get(i).unwrap().ty, act: f1.params.get(i).unwrap().ty):
+            return false
+    if not unify(cx: mut cx, exp: f1.ret, act: f2.ret):
+        return false
+    return unify_eff(cx: mut cx, exp: f1.effects, act: f2.effects)
+
+fn unify_eff(cx: mut ctx.Cx, exp: types.EffSet, act: types.EffSet) -> Bool:
+    e = zonk_eff(cx: cx, e: exp)
+    a = zonk_eff(cx: cx, e: act)
+    extra = types.EffSet(labels: a.labels.to_list().filter(fn(l): not e.labels.contains(l)).from_list(), vars: a.vars.to_list().filter(fn(v): not e.vars.contains(v)).from_list())
+    if types.eff_is_empty(extra):
+        return true
+    flex = e.vars.to_list().filter(fn(v): v.starts_with("'"))
+    if flex.is_empty():
+        return false
+    bind_eff(cx: mut cx, f: flex.get(0).unwrap(), extra: extra)
+    return true
+
+fn unify_quiet(cx: mut ctx.Cx, a: types.Ty, b: types.Ty) -> Bool:
+    why "unify, or leave every binding as it was"
+    saved = cx.subst
+    saved_e = cx.eff_bind
+    if unify(cx: mut cx, exp: a, act: b):
+        return true
+    ctx.set_subst(cx: mut cx, v: saved)
+    ctx.set_eff_bind(cx: mut cx, v: saved_e)
+    return false
+
+fn subst_eff(e: types.EffSet, emap: Map[Text, Text]) -> types.EffSet:
+    return types.EffSet(labels: e.labels, vars: e.vars.to_list().map(fn(v): emap.get_or(key: v, default: v)).from_list())
+
+fn subst_params(t: types.Ty, tmap: Map[Text, types.Ty], emap: Map[Text, Text]) -> types.Ty:
+    match t:
+        case types.Ty.param(p):
+            return tmap.get_or(key: p, default: t)
+        case types.Ty.list_t(x):
+            return types.Ty.list_t(subst_params(t: x, tmap: tmap, emap: emap))
+        case types.Ty.set_t(x):
+            return types.Ty.set_t(subst_params(t: x, tmap: tmap, emap: emap))
+        case types.Ty.untrusted(x):
+            return types.Ty.untrusted(subst_params(t: x, tmap: tmap, emap: emap))
+        case types.Ty.map_t(key: k, value: v):
+            return types.Ty.map_t(key: subst_params(t: k, tmap: tmap, emap: emap), value: subst_params(t: v, tmap: tmap, emap: emap))
+        case types.Ty.named(path: p, args: args):
+            return types.Ty.named(path: p, args: args.map(fn(a): subst_params(t: a, tmap: tmap, emap: emap)))
+        case types.Ty.fn_t(f):
+            ps = f.params.map(fn(p): types.TyField(name: p.name, ty: subst_params(t: p.ty, tmap: tmap, emap: emap)))
+            return types.Ty.fn_t(types.FnTy(params: ps, ret: subst_params(t: f.ret, tmap: tmap, emap: emap), effects: subst_eff(e: f.effects, emap: emap)))
+        case types.Ty.int_t:
+            return t
+        case types.Ty.float_t:
+            return t
+        case types.Ty.bool_t:
+            return t
+        case types.Ty.text_t:
+            return t
+        case types.Ty.bytes_t:
+            return t
+        case types.Ty.unit_t:
+            return t
+        case types.Ty.tvar(_):
+            return t
+        case types.Ty.error_t:
+            return t
+
+fn fresh_map(cx: mut ctx.Cx, tparams: List[Text]) -> Map[Text, types.Ty]:
+    out: Map[Text, types.Ty] = {}
+    for tp in tparams:
+        out.insert(key: tp, value: fresh(cx: mut cx))
+    return out
+
+fn instantiate(cx: mut ctx.Cx, fi: globals.FnInfo) -> Inst:
+    tmap = fresh_map(cx: mut cx, tparams: fi.tparams)
+    emap: Map[Text, Text] = {}
+    for v in fi.evars:
+        emap.insert(key: v, value: fresh_evar(cx: mut cx))
+    ps = fi.params.map(fn(p): globals.PInfo(name: p.name, ty: subst_params(t: p.ty, tmap: tmap, emap: emap), is_mut: p.is_mut))
+    return Inst(params: ps, ret: subst_params(t: fi.ret, tmap: tmap, emap: emap), effects: subst_eff(e: fi.effects, emap: emap))
+
+fn fresh_list(cx: mut ctx.Cx, n: Int) -> List[types.Ty]:
+    out: List[types.Ty] = []
+    for _ in 0..<n:
+        out.append(fresh(cx))
+    return out

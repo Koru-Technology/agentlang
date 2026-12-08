@@ -1,0 +1,414 @@
+module agentlang.cscope
+
+fn report(cx: mut ctx.Cx, d: diag.Diag):
+    why "one diagnostic for the item being checked; repeats are dropped and at most 3 errors are kept per item"
+    if cx.diags.any(fn(x): x.code == d.code and x.message == d.message):
+        return
+    if d.is_error:
+        cx.set_errors_here(cx.errors_here + 1)
+        cx.set_errors(cx.errors + 1)
+        if cx.errors_here > 3:
+            return
+    ds = cx.take_diags()
+    ds.append(diag.with_symbol(diag.in_file(d, cx.file), cx.symbol))
+    cx.set_diags(ds)
+
+fn add_ref(cx: mut ctx.Cx, path: Text):
+    rs = cx.take_refs()
+    rs.add(path)
+    cx.set_refs(rs)
+
+fn add_rewrite(cx: mut ctx.Cx, id: Int, e: ast.Expr):
+    rw = cx.take_rewrites()
+    rw[id] = e
+    cx.set_rewrites(rw)
+
+fn push_scope(cx: mut ctx.Cx):
+    sc = cx.take_scopes()
+    sc.append(len(cx.locals))
+    cx.set_scopes(sc)
+
+fn pop_scope(cx: mut ctx.Cx):
+    sc = cx.take_scopes()
+    start = sc.pop().unwrap_or(0)
+    cx.set_scopes(sc)
+    ls = cx.take_locals()
+    dropped = ls.slice(start, len(ls))
+    cx.set_locals(ls.slice(0, start))
+    for l in dropped:
+        if l.kind != "param":
+            gone = cx.take_gone()
+            gone.append(ctx.NameLine(name: l.name, line: l.span.line))
+            cx.set_gone(gone)
+        if not want_claims(cx, l):
+            check_local_use(cx, l)
+
+fn want_claims(cx: mut ctx.Cx, l: ctx.Local) -> Bool:
+    why "a name an enclosing if/match hands out is collected there instead of being reported"
+    ws = cx.take_want()
+    claimed = false
+    match ws.last():
+        case some(w):
+            if w.names.contains(l.name):
+                ws.set_at(len(ws) - 1, ctx.Want(names: w.names, got: w.got + [ctx.Got(name: l.name, ty: l.ty, span: l.span)]))
+                claimed = true
+        case none:
+            pass
+    cx.set_want(ws)
+    return claimed
+
+fn add_var_to_let(cx: mut ctx.Cx, id: Int):
+    s = cx.take_var_to_let()
+    s.add(id)
+    cx.set_var_to_let(s)
+
+fn check_local_use(cx: mut ctx.Cx, l: ctx.Local):
+    if l.name == "_" or cx.has_todo:
+        return
+    if not l.used:
+        msg = "`" + l.name + "` is never used"
+        if l.kind == "param":
+            msg = "parameter `" + l.name + "` is never used"
+        elif l.kind == "pattern":
+            msg = "pattern binding `" + l.name + "` is never used; write `_` for fields you do not need"
+        code = "E-UNUSED-PARAM" if l.kind == "param" else "E-UNUSED-BINDING"
+        d = diag.error(code, l.span, msg)
+        if l.kind == "pattern":
+            d = diag.replace_fix(d, "_")
+        report(cx, d)
+    elif l.mutable and not l.mutated:
+        if l.kind == "implicit":
+            add_var_to_let(cx, l.decl_id)
+        elif l.kind == "var":
+            add_var_to_let(cx, l.decl_id)
+            report(cx, diag.replace_fix(diag.error("E-VAR-NEVER-REASSIGNED", l.span, "`" + l.name + "` is declared `var` but never reassigned or passed as `mut`"), "let"))
+        elif l.kind == "param":
+            report(cx, diag.error("E-MUT-UNUSED", l.span, "parameter `" + l.name + "` is `mut` but never modified"))
+
+fn lookup(cx: ctx.Cx, name: Text) -> Option[Int]:
+    ls = cx.locals
+    i = len(ls) - 1
+    while i >= 0 bound 100000000:
+        if ls[i].unwrap().name == name:
+            return some(i)
+        i = i - 1
+    return none
+
+fn declare(cx: mut ctx.Cx, name: Text, ty: types.Ty, mutable: Bool, kind: Text, at: diag.Span):
+    if name == "_":
+        return
+    if lookup(cx, name).is_some():
+        report(cx, diag.error("E-SHADOW", at, "`" + name + "` is already bound in this function; names cannot be rebound (no shadowing)"))
+    if cx.g.roots.contains(name):
+        report(cx, diag.error("E-NAME-RESERVED", at, "`" + name + "` is a module root and cannot name a local"))
+    if not globals.snake(name):
+        report(cx, diag.replace_fix(diag.error("E-CASING", at, "`" + name + "` must be snake_case"), globals.to_snake(name)))
+    if lexer.is_keyword(name) and kind != "field" and name != "result":
+        report(cx, diag.error("E-SYNTAX", at, "`" + name + "` is a keyword"))
+    push_local(cx, ctx.Local(name: name, ty: ty, mutable: mutable, kind: kind, span: at, used: false, mutated: false, level: cx.level, decl_id: 0))
+
+fn push_local(cx: mut ctx.Cx, l: ctx.Local):
+    ls = cx.take_locals()
+    ls.append(l)
+    cx.set_locals(ls)
+
+fn set_local(cx: mut ctx.Cx, idx: Int, l: ctx.Local):
+    ls = cx.take_locals()
+    ls.set_at(idx, l)
+    cx.set_locals(ls)
+
+fn local_at(cx: ctx.Cx, idx: Int) -> ctx.Local:
+    return cx.locals[idx].unwrap()
+
+fn use_local(cx: mut ctx.Cx, idx: Int) -> types.Ty:
+    l = local_at(cx, idx)
+    set_local(cx, idx, ctx.Local(name: l.name, ty: l.ty, mutable: l.mutable, kind: l.kind, span: l.span, used: true, mutated: l.mutated, level: l.level, decl_id: l.decl_id))
+    return l.ty
+
+fn mark_mutated(cx: mut ctx.Cx, idx: Int):
+    l = local_at(cx, idx)
+    set_local(cx, idx, ctx.Local(name: l.name, ty: l.ty, mutable: l.mutable, kind: l.kind, span: l.span, used: l.used, mutated: true, level: l.level, decl_id: l.decl_id))
+
+fn set_last_decl_id(cx: mut ctx.Cx, name: Text, id: Int):
+    match cx.locals.last():
+        case some(l):
+            if l.name == name:
+                set_local(cx, len(cx.locals) - 1, ctx.Local(name: l.name, ty: l.ty, mutable: l.mutable, kind: l.kind, span: l.span, used: l.used, mutated: l.mutated, level: l.level, decl_id: id))
+        case none:
+            pass
+
+fn is_contract_mode(m: ctx.Mode) -> Bool:
+    return m == ctx.Mode.requires_mode or m == ctx.Mode.ensures_mode or m == ctx.Mode.invariant_mode
+
+fn require_effects(cx: mut ctx.Cx, eff: types.EffSet, at: diag.Span, what: Text):
+    e = cunify.final_eff(cx, eff)
+    cx.set_effects_used(types.eff_union(cx.effects_used, e))
+    if cx.allow_all_effects:
+        return
+    dl = cx.declared
+    missing = e.labels.to_list().filter(fn(l): not dl.labels.contains(l)) + e.vars.to_list().filter(fn(v): not dl.vars.contains(v))
+    if missing.is_empty():
+        return
+    d = diag.error("E-EFFECT-UNDECLARED", at, what + " requires effects {" + missing.join(", ") + "} which are not declared")
+    d = diag.with_found(diag.with_expected(d, "effects " + types.eff_show(dl)), what + " requires " + types.eff_show(e))
+    if is_contract_mode(cx.mode):
+        d = diag.note(d, "contracts must be pure (effects {})")
+    else:
+        for m in missing:
+            d = diag.fix(d, "add_effect", m)
+        d = diag.fix(d, "pass_value", "or move the effectful call to the caller and pass its result in as a parameter")
+    report(cx, d)
+
+fn call_expr(path: Text, args: List[ast.Arg], at: diag.Span) -> ast.Expr:
+    return ast.synth(ast.ExprKind.call(ast.synth(ast.ExprKind.path(path.split(".")), at), args), at)
+
+fn is_call_to(e: ast.Expr, path: Text) -> Bool:
+    match e.kind:
+        case ast.ExprKind.call(callee, _):
+            match callee.kind:
+                case ast.ExprKind.path(p):
+                    return p.join(".") == path
+                case _:
+                    return false
+        case _:
+            return false
+
+fn unwrap_notice(cx: mut ctx.Cx, e: ast.Expr):
+    report(cx, diag.warning("W-AUTO-UNWRAP", e.span, "`" + printer.expr(e) + "` is an Option, used here as its value: the program stops if it is none"))
+
+fn unwrapped(cx: mut ctx.Cx, e: ast.Expr) -> ast.Expr:
+    why "an Option used where its value is needed becomes `e.unwrap()`, with the notice"
+    unwrap_notice(cx, e)
+    add_ref(cx, "std.option.unwrap")
+    return call_expr("std.option.unwrap", [ast.Arg(name: "o", value: e, is_mut: false, span: e.span)], e.span)
+
+fn force_unwrap(cx: mut ctx.Cx, e: ast.Expr):
+    why "store `e` (an Option) as `e.unwrap()` and say so"
+    found = cx.rewrites.get(e.id).unwrap_or(e)
+    if is_call_to(found, "std.option.unwrap"):
+        return
+    inner = ast.Expr(kind: found.kind, span: found.span, id: 0)
+    add_rewrite(cx, e.id, call_expr("std.option.unwrap", [ast.Arg(name: "o", value: inner, is_mut: false, span: e.span)], e.span))
+    add_ref(cx, "std.option.unwrap")
+    unwrap_notice(cx, e)
+
+fn is_loose(t: types.Ty) -> Bool:
+    match t:
+        case types.Ty.tvar(_):
+            return true
+        case types.Ty.error_t:
+            return true
+        case types.Ty.param(_):
+            return true
+        case _:
+            return false
+
+fn auto_unwrap(cx: mut ctx.Cx, exp: types.Ty, act: types.Ty, e: ast.Expr) -> Bool:
+    tz = cunify.zonk(cx, act)
+    ez = cunify.zonk(cx, exp)
+    match tz:
+        case types.Ty.named(p, targs):
+            if p == types.option_path and len(targs) == 1 and e.id != 0 and not types.is_named(ez, types.option_path) and not is_loose(ez):
+                if cunify.unify_quiet(cx, targs[0].unwrap(), ez):
+                    force_unwrap(cx, e)
+                    return true
+            return false
+        case _:
+            return false
+
+fn expect_ty(cx: mut ctx.Cx, exp: types.Ty, act: types.Ty, e: ast.Expr):
+    if not cunify.unify(cx, exp, act):
+        mismatch(cx, exp, act, some(e), e.span)
+
+fn check_expr(cx: mut ctx.Cx, e: ast.Expr, exp: types.Ty) -> types.Ty:
+    t = cexpr.expr(cx, e, some(exp))
+    if auto_unwrap(cx, exp, t, e):
+        return cunify.zonk(cx, exp)
+    expect_ty(cx, exp, t, e)
+    return cunify.zonk(cx, t)
+
+fn int_literal(e: Option[ast.Expr]) -> Option[Int]:
+    match e:
+        case some(x):
+            match x.kind:
+                case ast.ExprKind.int_lit(i):
+                    return some(i)
+                case _:
+                    return none
+        case none:
+            return none
+
+fn mismatch(cx: mut ctx.Cx, exp: types.Ty, act: types.Ty, e: Option[ast.Expr], at: diag.Span):
+    match e:
+        case some(x):
+            if auto_unwrap(cx, exp, act, x):
+                return
+        case none:
+            pass
+    ez = cunify.zonk(cx, exp)
+    az = cunify.zonk(cx, act)
+    if types.has_error(ez) or types.has_error(az):
+        return
+    src = ""
+    match e:
+        case some(x):
+            src = printer.expr(x)
+        case none:
+            src = ""
+    d = diag.error("E-TYPE", at, "expected " + types.show(ez) + ", found " + types.show(az))
+    d = diag.with_found(diag.with_expected(d, types.show(ez)), types.show(az))
+    report(cx, mismatch_detail(d, ez, az, e, src))
+
+fn untrusted_inner(t: types.Ty) -> Option[types.Ty]:
+    match t:
+        case types.Ty.untrusted(x):
+            return some(x)
+        case _:
+            return none
+
+fn mismatch_detail(d: diag.Diag, ez: types.Ty, az: types.Ty, e: Option[ast.Expr], src: Text) -> diag.Diag:
+    if ez == types.Ty.float_t and az == types.Ty.int_t:
+        match int_literal(e):
+            case some(i):
+                return diag.note(diag.replace_fix(d, str(i) + ".0"), "Float literals always contain a dot")
+            case none:
+                return diag.note(diag.replace_fix(d, "std.int.to_float(value: " + src + ")"), "there are no implicit conversions")
+    if ez == types.Ty.int_t and az == types.Ty.float_t:
+        return diag.note(d, "there are no implicit conversions: use std.float.round / std.float.floor / std.float.ceil / std.float.truncate (value: x) -> Int")
+    if ez == types.Ty.text_t and az == types.Ty.int_t:
+        return diag.replace_fix(d, "std.int.to_text(value: " + src + ")")
+    if ez == types.Ty.text_t and az == types.Ty.float_t:
+        return diag.replace_fix(d, "std.float.to_text(value: " + src + ")")
+    match untrusted_inner(az):
+        case some(inner):
+            if inner == ez or types.is_var(ez):
+                t = diag.with_code(d, "E-TAINT", "untrusted value used where " + types.show(ez) + " is required")
+                t = diag.note(t, "Untrusted[T] values must pass a sanitizer: std.taint.parse_int, std.taint.parse_float, std.taint.validate_chars, std.html.escape_untrusted")
+                return diag.note(t, "or, if the value is known safe, std.taint.trust_unchecked(value: v, why: \"literal reason\") which is listed in review")
+        case none:
+            pass
+    if types.is_named(ez, types.option_path) and not types.is_named(az, types.option_path):
+        return diag.replace_fix(d, "std.option.Option.some(value: " + src + ")")
+    if types.is_named(az, types.option_path):
+        return diag.note(d, "the value is an Option: `match` it with case std.option.Option.some(value: v) / case std.option.Option.none, or use std.option.unwrap_or(o: x, default: d)")
+    if types.is_named(az, types.result_path):
+        return diag.note(d, "the value is a Result: propagate the error with `?` (the function must return a Result with the same error type) or `match` it")
+    return d
+
+fn resolve_pending_fields(cx: mut ctx.Cx):
+    why "field reads on values whose type was not known when read are looked up once the item is checked"
+    for _ in 0..<4:
+        pending = cx.take_pending_fields()
+        if pending.is_empty():
+            return
+        still: List[ctx.PendingField] = []
+        for pf in pending:
+            if types.is_var(cunify.zonk(cx, pf.base)):
+                still.append(pf)
+            else:
+                ft = cexpr.field_of(cx, pf.base, pf.field, pf.span)
+                if not types.has_error(ft) and not cunify.unify(cx, ft, pf.result):
+                    a = cunify.zonk(cx, ft)
+                    b = cunify.zonk(cx, pf.result)
+                    report(cx, diag.error("E-TYPE", pf.span, "field `" + pf.field + "` is " + types.show(a) + ", but it is used as " + types.show(b)))
+        if len(still) == len(pending):
+            for pf in still:
+                d = diag.error("E-TYPE-ANNOTATION", pf.span, "the type of this value is never determined, so field `" + pf.field + "` cannot be looked up")
+                report(cx, diag.note(d, "declare the type where the value is created, e.g. `out: List[Point] = []`, or annotate the closure parameter `fn(p: Point): p.x`"))
+            return
+        cx.set_pending_fields(still)
+
+fn named_texpr(p: Text, args: List[ast.TypeExpr]) -> ast.TypeExpr:
+    return ast.TypeExpr.named(p, args, diag.no_span())
+
+fn all_texprs(ts: List[types.Ty]) -> Option[List[ast.TypeExpr]]:
+    out: List[ast.TypeExpr] = []
+    for t in ts:
+        match ty_to_texpr(t):
+            case some(x):
+                out.append(x)
+            case none:
+                return none
+    return some(out)
+
+fn wrap1(p: Text, t: types.Ty) -> Option[ast.TypeExpr]:
+    match ty_to_texpr(t):
+        case some(x):
+            return some(named_texpr(p, [x]))
+        case none:
+            return none
+
+fn ty_to_texpr(t: types.Ty) -> Option[ast.TypeExpr]:
+    why "a fully known type as source syntax; none while it still contains unknowns"
+    match t:
+        case types.Ty.list_t(x):
+            return wrap1("List", x)
+        case types.Ty.set_t(x):
+            return wrap1("Set", x)
+        case types.Ty.untrusted(x):
+            return wrap1("Untrusted", x)
+        case types.Ty.map_t(k, v):
+            match all_texprs([k, v]):
+                case some(kv):
+                    return some(named_texpr("Map", kv))
+                case none:
+                    return none
+        case types.Ty.named(p, targs):
+            match all_texprs(targs):
+                case some(xs):
+                    return some(named_texpr(p, xs))
+                case none:
+                    return none
+        case types.Ty.param(n):
+            return some(named_texpr(n, []))
+        case types.Ty.fn_t(f):
+            return fn_texpr(f)
+        case types.Ty.tvar(_):
+            return none
+        case types.Ty.error_t:
+            return none
+        case _:
+            return some(named_texpr(types.show(t), []))
+
+fn fn_texpr(f: types.FnTy) -> Option[ast.TypeExpr]:
+    ps: List[ast.TypeParam] = []
+    for p in f.params:
+        match ty_to_texpr(p.ty):
+            case some(x):
+                ps.append(ast.TypeParam(name: p.name, ty: x))
+            case none:
+                return none
+    match ty_to_texpr(f.ret):
+        case some(r):
+            return some(ast.TypeExpr.func(ps, r, eff_to_expr(f.effects), diag.no_span()))
+        case none:
+            return none
+
+fn eff_to_expr(e: types.EffSet) -> List[Text]:
+    return e.labels.to_list() + e.vars.to_list().filter(fn(v): not v.starts_with("'"))
+
+fn finish_types(cx: mut ctx.Cx, list: List[ctx.PendingType]) -> Map[Int, ast.TypeExpr]:
+    out: Map[Int, ast.TypeExpr] = {}
+    for pt in list:
+        z = cunify.zonk(cx, pt.ty)
+        if not types.has_error(z):
+            match ty_to_texpr(z):
+                case some(te):
+                    out[pt.id] = te
+                case none:
+                    d = diag.error("E-TYPE-ANNOTATION", pt.span, "cannot infer the type of `" + pt.name + "` (" + types.show(z) + " so far); write it, e.g. `let " + pt.name + ": List[Int] = []`")
+                    report(cx, diag.note(d, "an empty list or map needs its element type when nothing later fixes it"))
+    return out
+
+fn finish_elab(cx: mut ctx.Cx) -> elab.Elaboration:
+    why "zonk what this item inferred into source types; unknowns become E-TYPE-ANNOTATION"
+    resolve_pending_fields(cx)
+    lets = finish_types(cx, cx.let_types)
+    fors = finish_types(cx, cx.for_types)
+    closures: Map[Int, elab.ClosureElab] = {}
+    for cs in cx.closures:
+        ps = all_texprs(cs.params.map(fn(t): cunify.zonk(cx, t)))
+        r = ty_to_texpr(cunify.zonk(cx, cs.ret))
+        if ps.is_some() and r.is_some():
+            closures[cs.id] = elab.ClosureElab(params: ps.unwrap(), ret: r.unwrap(), effects: eff_to_expr(cunify.zonk_eff(cx, cs.effects)))
+    return elab.Elaboration(rewrites: cx.rewrites, let_types: lets, for_types: fors, closures: closures, var_to_let: cx.var_to_let, fn_effects: {}, match_else: cx.match_else)

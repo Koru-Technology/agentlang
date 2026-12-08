@@ -1,0 +1,375 @@
+module agentlang.cops
+
+fn int_fix(e: ast.Expr) -> Text:
+    match e.kind:
+        case ast.ExprKind.int_lit(i):
+            return str(i) + ".0"
+        case _:
+            return "std.int.to_float(value: " + printer.expr(e) + ")"
+
+fn is_arith(op: ast.BinOp) -> Bool:
+    return [ast.BinOp.add, ast.BinOp.sub, ast.BinOp.mul, ast.BinOp.div, ast.BinOp.idiv, ast.BinOp.rem].contains(op)
+
+fn is_ordering(op: ast.BinOp) -> Bool:
+    return [ast.BinOp.lt, ast.BinOp.le, ast.BinOp.gt, ast.BinOp.ge].contains(op)
+
+fn is_text_or_list(t: types.Ty) -> Bool:
+    match t:
+        case types.Ty.text_t:
+            return true
+        case types.Ty.list_t(_):
+            return true
+        case _:
+            return false
+
+fn binary(cx: mut ctx.Cx, op: ast.BinOp, l: ast.Expr, r: ast.Expr, at: diag.Span, id: Int) -> types.Ty:
+    if op == ast.BinOp.op_and or op == ast.BinOp.op_or:
+        ignore(value: cscope.check_expr(cx, l, types.Ty.bool_t), why: "operands are Bool")
+        ignore(value: cscope.check_expr(cx, r, types.Ty.bool_t), why: "operands are Bool")
+        return types.Ty.bool_t
+    if is_arith(op):
+        return arith(cx, op, l, r, at, id)
+    if op == ast.BinOp.concat:
+        return concat_rest(cx, cunify.zonk(cx, cexpr.expr(cx, l, none)), l, r, at)
+    return compare(cx, op, l, r, at)
+
+fn arith(cx: mut ctx.Cx, op: ast.BinOp, l: ast.Expr, r: ast.Expr, at: diag.Span, id: Int) -> types.Ty:
+    lt = cunify.zonk(cx, cexpr.expr(cx, l, none))
+    if op == ast.BinOp.add and is_text_or_list(lt):
+        # `+` on Text or List is concatenation; written back as `++`
+        if id != 0:
+            cscope.add_rewrite(cx, id, ast.synth(ast.ExprKind.binary(ast.BinOp.concat, l, r), at))
+        return concat_rest(cx, lt, l, r, at)
+    rt = cunify.zonk(cx, cexpr.expr(cx, r, some(lt)))
+    if types.has_error(lt) or types.has_error(rt):
+        return types.Ty.error_t
+    if types.is_var(lt):
+        ignore(value: cunify.unify(cx, lt, rt), why: "the right side decides")
+        lt = cunify.zonk(cx, lt)
+    sym = ast.op_text(op)
+    if lt != rt:
+        if types.is_numeric(lt) and types.is_numeric(rt):
+            bad = l if lt == types.Ty.int_t else r
+            which = "left" if lt == types.Ty.int_t else "right"
+            d = diag.error("E-TYPE", at, "`" + sym + "` needs both sides of the same type; found " + types.show(lt) + " and " + types.show(rt))
+            cscope.report(cx, diag.replace_fix(diag.note(d, "no implicit conversion: convert the " + which + " side"), int_fix(bad)))
+        else:
+            cscope.mismatch(cx, lt, rt, some(r), r.span)
+        return types.Ty.error_t
+    if op == ast.BinOp.div and lt == types.Ty.int_t:
+        d = diag.error("E-INT-DIVISION", at, "`/` is defined only on Float; integer division is `//` (floored) and remainder is `%`")
+        cscope.report(cx, diag.note(diag.replace_fix(d, "//"), "for a Float result convert first: std.int.to_float(value: a) / std.int.to_float(value: b)"))
+        return types.Ty.error_t
+    if (op == ast.BinOp.idiv or op == ast.BinOp.rem) and lt != types.Ty.int_t:
+        cscope.report(cx, diag.error("E-TYPE", at, "`" + sym + "` is defined only on Int; found " + types.show(lt)))
+        return types.Ty.error_t
+    if not types.is_numeric(lt):
+        cscope.report(cx, diag.error("E-TYPE", at, "`" + sym + "` needs Int or Float, found " + types.show(lt)))
+        return types.Ty.error_t
+    return lt
+
+fn compare(cx: mut ctx.Cx, op: ast.BinOp, l: ast.Expr, r: ast.Expr, at: diag.Span) -> types.Ty:
+    lt = cunify.zonk(cx, cexpr.expr(cx, l, none))
+    rt = cexpr.expr(cx, r, some(lt))
+    if not cunify.unify(cx, lt, rt):
+        a = cunify.zonk(cx, lt)
+        b = cunify.zonk(cx, rt)
+        if types.is_numeric(a) and types.is_numeric(b):
+            bad = l if a == types.Ty.int_t else r
+            cscope.report(cx, diag.replace_fix(diag.error("E-TYPE", at, "cannot compare " + types.show(a) + " with " + types.show(b)), int_fix(bad)))
+        else:
+            cscope.mismatch(cx, lt, rt, some(r), r.span)
+        return types.Ty.bool_t
+    t = cunify.zonk(cx, lt)
+    if types.has_fn(t):
+        cscope.report(cx, diag.error("E-TYPE", at, "functions cannot be compared"))
+    elif cscope_untrusted(t):
+        cscope.report(cx, diag.error("E-TAINT", at, "untrusted values cannot be compared; sanitize first"))
+    elif is_ordering(op) and not (t == types.Ty.int_t or t == types.Ty.float_t or t == types.Ty.text_t or t == types.Ty.error_t or types.is_var(t)):
+        cscope.report(cx, diag.error("E-TYPE", at, "`" + ast.op_text(op) + "` is defined on Int, Float and Text, found " + types.show(t)))
+    return types.Ty.bool_t
+
+fn cscope_untrusted(t: types.Ty) -> Bool:
+    match t:
+        case types.Ty.untrusted(_):
+            return true
+        case _:
+            return false
+
+fn concat_rest(cx: mut ctx.Cx, lt: types.Ty, l: ast.Expr, r: ast.Expr, at: diag.Span) -> types.Ty:
+    if is_text_or_list(lt) or types.is_var(lt):
+        rt = cexpr.expr(cx, r, some(lt))
+        if not cunify.unify(cx, lt, rt):
+            cscope.mismatch(cx, lt, rt, some(r), r.span)
+        return cunify.zonk(cx, lt)
+    if lt == types.Ty.error_t:
+        return types.Ty.error_t
+    d = diag.error("E-TYPE", at, "`++` concatenates Text or List, found " + types.show(lt))
+    if lt == types.Ty.int_t:
+        d = diag.replace_fix(d, "std.int.to_text(value: " + printer.expr(l) + ")")
+    cscope.report(cx, d)
+    return types.Ty.error_t
+
+fn type_module(t: types.Ty) -> Option[Text]:
+    why "the std module (or project module) whose functions take values of this type"
+    match t:
+        case types.Ty.int_t:
+            return some("std.int")
+        case types.Ty.float_t:
+            return some("std.float")
+        case types.Ty.bool_t:
+            return some("std.bool")
+        case types.Ty.text_t:
+            return some("std.text")
+        case types.Ty.list_t(_):
+            return some("std.list")
+        case types.Ty.map_t(_, _):
+            return some("std.map")
+        case types.Ty.set_t(_):
+            return some("std.set")
+        case types.Ty.untrusted(_):
+            return some("std.taint")
+        case types.Ty.named(p, _):
+            if p == types.option_path:
+                return some("std.option")
+            if p == types.result_path:
+                return some("std.result")
+            if not p.contains("."):
+                return none
+            return some(diag.without_last(p))
+        case _:
+            return none
+
+fn kind_tag(t: types.Ty) -> Text:
+    match t:
+        case types.Ty.named(p, _):
+            return "named " + p
+        case types.Ty.list_t(_):
+            return "list"
+        case types.Ty.map_t(_, _):
+            return "map"
+        case types.Ty.set_t(_):
+            return "set"
+        case types.Ty.untrusted(_):
+            return "untrusted"
+        case types.Ty.fn_t(_):
+            return "fn"
+        case types.Ty.param(_):
+            return "param"
+        case types.Ty.tvar(_):
+            return "var"
+        case _:
+            return types.show(t)
+
+fn text_alias(m: Text, nargs: Int) -> Text:
+    if m == "strip":
+        return "trim"
+    if ["lowercase", "to_lower", "toLowerCase", "lower_case"].contains(m):
+        return "lower"
+    if ["uppercase", "to_upper", "toUpperCase", "upper_case"].contains(m):
+        return "upper"
+    if m == "startswith" or m == "startsWith":
+        return "starts_with"
+    if m == "endswith" or m == "endsWith":
+        return "ends_with"
+    if m == "includes":
+        return "contains"
+    if ["isdigit", "isalpha", "isalnum", "isspace", "isupper", "islower"].contains(m):
+        return "is_" + m.slice(2, len(m))
+    if m == "splitlines":
+        return "lines"
+    if m == "split" and nargs == 0:
+        return "split_whitespace"
+    if m == "index" or m == "indexOf":
+        return "find"
+    if m == "rjust" or m == "padStart":
+        return "pad_left"
+    if m == "ljust" or m == "padEnd":
+        return "pad_right"
+    return m
+
+fn list_alias(m: Text, elem: Option[types.Ty]) -> Text:
+    if m == "append":
+        return "push"
+    if m == "__setitem":
+        return "set_at"
+    if m == "insert":
+        return "insert_at"
+    if m == "includes":
+        return "contains"
+    if m == "index" or m == "indexOf":
+        return "index_of"
+    if m == "sorted":
+        return "sort"
+    if m == "reversed":
+        return "reverse"
+    if m == "reduce":
+        return "fold"
+    if m == "sum" or m == "min" or m == "max":
+        return m + ("_float" if elem == some(types.Ty.float_t) else "_int")
+    return m
+
+fn map_alias(m: Text, nargs: Int) -> Text:
+    if m == "__setitem":
+        return "insert"
+    if m == "get" and nargs == 2:
+        return "get_or"
+    if ["has", "containsKey", "contains", "has_key"].contains(m):
+        return "contains_key"
+    if m == "items":
+        return "entries"
+    if m == "set" or m == "put":
+        return "insert"
+    if m == "pop" or m == "delete":
+        return "remove"
+    return m
+
+fn set_alias(m: Text) -> Text:
+    if m == "add":
+        return "insert"
+    if m == "has":
+        return "contains"
+    if m == "discard" or m == "delete":
+        return "remove"
+    if m == "list" or m == "tolist":
+        return "to_list"
+    return m
+
+fn method_name(mp: Text, m: Text, nargs: Int, elem: Option[types.Ty]) -> Text:
+    if m == "length" or m == "size":
+        return "len"
+    if mp == "std.text":
+        return text_alias(m, nargs)
+    if mp == "std.list":
+        return list_alias(m, elem)
+    if mp == "std.map":
+        return map_alias(m, nargs)
+    if mp == "std.set":
+        return set_alias(m)
+    if (mp == "std.option" or mp == "std.result") and ["unwrap_or_default", "get_or", "or_else"].contains(m):
+        return "unwrap_or"
+    if (mp == "std.int" or mp == "std.float" or mp == "std.bool") and ["str", "to_string", "toString"].contains(m):
+        return "to_text"
+    return m
+
+fn list_elem(t: types.Ty) -> Option[types.Ty]:
+    match t:
+        case types.Ty.list_t(e):
+            return some(e)
+        case _:
+            return none
+
+fn method_target(g: globals.Globals, t: types.Ty, m: Text, nargs: Int) -> Option[Text]:
+    why "resolve `recv.m(...)` to a function path; Python/JS spellings of std functions are accepted"
+    match type_module(t):
+        case some(mp):
+            elem = list_elem(t)
+            if mp == "std.list" and m == "join" and elem == some(types.Ty.text_t):
+                return some("std.text.join")
+            name = method_name(mp, m, nargs, elem)
+            path = mp + "." + name
+            if g.fns.contains_key(path):
+                return some(path)
+            return other_std_target(g, t, name)
+        case none:
+            return none
+
+fn other_std_target(g: globals.Globals, t: types.Ty, name: Text) -> Option[Text]:
+    why "a std function in another module whose first parameter is this kind of value (`untrusted.escape_untrusted()`)"
+    found: Option[Text] = none
+    tk = kind_tag(t)
+    for fi in g.fns.values():
+        p = fi.path
+        if p.starts_with("std.") and p.ends_with("." + name) and p.count(".") == 2 and not fi.params.is_empty():
+            pt = fi.params[0].unwrap().ty
+            same = false
+            match pt:
+                case types.Ty.param(_):
+                    same = false
+                case types.Ty.tvar(_):
+                    same = false
+                case _:
+                    same = kind_tag(pt) == tk
+            if same:
+                if found.is_some():
+                    return none
+                found = some(p)
+    return found
+
+fn hint_module(t: types.Ty) -> Option[List[Text]]:
+    match t:
+        case types.Ty.list_t(_):
+            return some(["std.list", "xs"])
+        case types.Ty.text_t:
+            return some(["std.text", "text"])
+        case types.Ty.map_t(_, _):
+            return some(["std.map", "m"])
+        case types.Ty.set_t(_):
+            return some(["std.set", "s"])
+        case types.Ty.int_t:
+            return some(["std.int", "value"])
+        case types.Ty.float_t:
+            return some(["std.float", "value"])
+        case types.Ty.named(p, _):
+            if p == types.option_path:
+                return some(["std.option", "o"])
+            if p == types.result_path:
+                return some(["std.result", "r"])
+            return none
+        case _:
+            return none
+
+fn hint_alias(mp: Text, m: Text) -> Text:
+    if mp == "std.list" and (m == "append" or m == "add"):
+        return "push"
+    if (mp == "std.list" or mp == "std.text") and (m == "length" or m == "size"):
+        return "len"
+    if mp == "std.text" and (m == "strip" or m == "trim_start"):
+        return "trim"
+    if mp == "std.text" and ["to_lowercase", "lowercase", "toLowerCase"].contains(m):
+        return "lower"
+    if mp == "std.text" and ["to_uppercase", "uppercase", "toUpperCase"].contains(m):
+        return "upper"
+    if mp == "std.text" and (m == "startswith" or m == "startsWith"):
+        return "starts_with"
+    if mp == "std.text" and (m == "endswith" or m == "endsWith"):
+        return "ends_with"
+    if mp == "std.map" and ["contains", "has", "contains_key"].contains(m):
+        return "contains_key"
+    if mp == "std.option" and (m == "unwrap_or_default" or m == "get_or"):
+        return "unwrap_or"
+    if (mp == "std.int" or mp == "std.float") and m == "to_string":
+        return "to_text"
+    return m
+
+fn method_hint(t: types.Ty, m: Text, recv: Text) -> Option[Text]:
+    why "suggest the std function for a foreign method call such as `xs.len()`"
+    match hint_module(t):
+        case some(ma):
+            mp = ma[0].unwrap()
+            path = mp + "." + hint_alias(mp, m)
+            for sf in stdlib.std_fns():
+                if sf.path == path:
+                    if path.ends_with("push") or path.ends_with("insert") or path.ends_with("remove") or path.ends_with("pop"):
+                        return some("use " + path + "(target: mut " + recv + ", ...)")
+                    tail = ")" if sf.sig.count(":") <= 1 else ", ...)"
+                    return some("use " + path + "(" + ma[1].unwrap() + ": " + recv + tail)
+            return some("there are no methods; see `agentlang ask std " + mp + "` for the functions on this type")
+        case none:
+            return none
+
+fn discardable_call(e: ast.Expr) -> Bool:
+    why "calls whose value may be dropped: removing from a collection (`xs.pop()`, `m.remove(k)`)"
+    match e.kind:
+        case ast.ExprKind.call(callee, _):
+            name = ""
+            match callee.kind:
+                case ast.ExprKind.path(p):
+                    name = p.last().unwrap_or("")
+                case ast.ExprKind.field(_, n):
+                    name = n
+                case _:
+                    name = ""
+            return ["pop", "remove", "remove_at", "discard", "delete", "pop_front"].contains(name)
+        case _:
+            return false

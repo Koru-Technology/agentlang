@@ -1,0 +1,131 @@
+module agentlang.gbuild
+
+type ModRef:
+    m: ast.Module
+    is_std: Bool
+
+fn resolve_or_error(g: globals.Globals, t: ast.TypeExpr, tparams: List[Text], evars: List[Text], at: Text, mpath: Text, diags: mut List[diag.Diag]) -> types.Ty:
+    match globals.resolve_type(g: g, t: t, tparams: tparams, evars: evars):
+        case ok(ty):
+            return ty
+        case err(d):
+            diags.push(diag.with_symbol(d: diag.in_file(d: d, file: at), symbol: mpath))
+            return types.Ty.error_t
+
+fn fields_of(g: globals.Globals, fs: List[ast.Field], tparams: List[Text], file: Text, path: Text, diags: mut List[diag.Diag]) -> List[types.TyField]:
+    out: List[types.TyField] = []
+    for f in fs:
+        out.push(types.TyField(name: f.name, ty: resolve_or_error(g: g, t: f.ty, tparams: tparams, evars: [], at: file, mpath: path, diags: mut diags)))
+    return out
+
+fn declare_types(all: List[ModRef], roots: Set[Text]) -> globals.Globals:
+    why "Pass 1: type names"
+    records: Map[Text, globals.RecordInfo] = {}
+    enums: Map[Text, globals.EnumInfo] = {}
+    for mr in all:
+        m = mr.m
+        for it in m.items:
+            path = m.path ++ "." ++ ast.item_name(it)
+            match it:
+                case ast.Item.type_item(t):
+                    records.insert(key: path, value: globals.RecordInfo(path: path, mpath: m.path, tparams: t.tparams, fields: [], public: t.public, is_std: mr.is_std, opaque: false))
+                case ast.Item.enum_item(e):
+                    enums.insert(key: path, value: globals.EnumInfo(path: path, mpath: m.path, tparams: e.tparams, variants: [], public: e.public, is_std: mr.is_std))
+                case ast.Item.fn_item(_):
+                    pass
+                case ast.Item.const_item(_):
+                    pass
+                case ast.Item.test_item(_):
+                    pass
+    for p in stdlib.std_opaque():
+        records.insert(key: p, value: globals.RecordInfo(path: p, mpath: globals.module_of(p), tparams: [], fields: [], public: true, is_std: true, opaque: true))
+    return globals.Globals(fns: {}, records: records, enums: enums, consts: {}, roots: roots)
+
+fn fn_info(g: globals.Globals, m: ast.Module, f: ast.FnDecl, is_std: Bool, diags: mut List[diag.Diag]) -> globals.FnInfo:
+    path = m.path ++ "." ++ f.name
+    split = globals.split_tparams(f.tparams)
+    tps = split.get(0).unwrap()
+    evs = split.get(1).unwrap()
+    params: List[globals.PInfo] = []
+    for p in f.params:
+        params.push(globals.PInfo(name: p.name, ty: resolve_or_error(g: g, t: p.ty, tparams: tps, evars: evs, at: m.file, mpath: path, diags: mut diags), is_mut: p.is_mut))
+    ret = resolve_or_error(g: g, t: f.ret, tparams: tps, evars: evs, at: m.file, mpath: path, diags: mut diags)
+    effs: types.EffSet = types.no_effects()
+    match globals.resolve_effects(effs: f.effects, evars: evs, sp: f.effects_span):
+        case ok(e):
+            effs = e
+        case err(d):
+            diags.push(diag.with_symbol(d: diag.in_file(d: d, file: m.file), symbol: path))
+            effs = types.no_effects()
+    return globals.FnInfo(path: path, mpath: m.path, tparams: tps, evars: evs, params: params, ret: ret, effects: effs, public: f.public, is_std: is_std, literal: [], doc: f.why.unwrap_or(""), file: m.file, span: f.span)
+
+fn std_fn_info(g: globals.Globals, sf: stdlib.StdFn) -> globals.FnInfo:
+    sig = pitem.parse_sig_text(sf.sig).unwrap()
+    split = globals.split_tparams(sig.tparams)
+    tps = split.get(0).unwrap()
+    evs = split.get(1).unwrap()
+    ps = sig.params.map(fn(p): globals.PInfo(name: p.name, ty: globals.resolve_type(g: g, t: p.ty, tparams: tps, evars: evs).unwrap(), is_mut: p.is_mut))
+    r = globals.resolve_type(g: g, t: sig.ret, tparams: tps, evars: evs).unwrap()
+    eff = globals.resolve_effects(effs: pitem.parse_effects_text(sf.effects).unwrap(), evars: evs, sp: diag.no_span()).unwrap()
+    return globals.FnInfo(path: sf.path, mpath: globals.module_of(sf.path), tparams: tps, evars: evs, params: ps, ret: r, effects: eff, public: true, is_std: true, literal: sf.literal, doc: sf.doc, file: "<std>", span: diag.no_span())
+
+pub fn build_globals(modules: List[ast.Module], std_mods: List[ast.Module]) -> globals.Built:
+    why "Register std + project declarations, with the diagnostics for declaration-level problems."
+    roots: Set[Text] = std.set.new()
+    roots.insert("std")
+    for m in modules:
+        roots.insert(m.path.split(".").get(0).unwrap())
+    all = std_mods.map(fn(m): ModRef(m: m, is_std: true)) ++ modules.map(fn(m): ModRef(m: m, is_std: false))
+    g0 = declare_types(all: all, roots: roots)
+    records = g0.records
+    enums = g0.enums
+    fns: Map[Text, globals.FnInfo] = {}
+    consts: Map[Text, globals.ConstInfo] = {}
+    diags: List[diag.Diag] = []
+    for mr in all:
+        m = mr.m
+        seen: Map[Text, diag.Span] = {}
+        for it in m.items:
+            name = ast.item_name(it)
+            match it:
+                case ast.Item.test_item(_):
+                    continue
+                case ast.Item.fn_item(_):
+                    pass
+                case ast.Item.type_item(_):
+                    pass
+                case ast.Item.enum_item(_):
+                    pass
+                case ast.Item.const_item(_):
+                    pass
+            match seen.get(name):
+                case some(prev):
+                    diags.push(diag.in_file(d: diag.error(code: "E-DUPLICATE-NAME", at: ast.item_span(it), message: "`" ++ name ++ "` is already declared in this module (line " ++ prev.line.to_text() ++ ")"), file: m.file))
+                case none:
+                    pass
+            seen.insert(key: name, value: ast.item_span(it))
+            path = m.path ++ "." ++ name
+            match it:
+                case ast.Item.type_item(t):
+                    r = records.get(path).unwrap()
+                    records.insert(key: path, value: globals.RecordInfo(path: r.path, mpath: r.mpath, tparams: r.tparams, fields: fields_of(g: g0, fs: t.fields, tparams: t.tparams, file: m.file, path: path, diags: mut diags), public: r.public, is_std: r.is_std, opaque: r.opaque))
+                case ast.Item.enum_item(e):
+                    vs: List[globals.VariantInfo] = []
+                    for v in e.variants:
+                        vs.push(globals.VariantInfo(name: v.name, fields: fields_of(g: g0, fs: v.fields, tparams: e.tparams, file: m.file, path: path, diags: mut diags)))
+                    en = enums.get(path).unwrap()
+                    enums.insert(key: path, value: globals.EnumInfo(path: en.path, mpath: en.mpath, tparams: en.tparams, variants: vs, public: en.public, is_std: en.is_std))
+                case ast.Item.const_item(c):
+                    ty = resolve_or_error(g: g0, t: c.ty, tparams: [], evars: [], at: m.file, mpath: path, diags: mut diags)
+                    consts.insert(key: path, value: globals.ConstInfo(path: path, mpath: m.path, ty: ty, public: c.public, is_std: mr.is_std))
+                case ast.Item.fn_item(f):
+                    fns.insert(key: path, value: fn_info(g: g0, m: m, f: f, is_std: mr.is_std, diags: mut diags))
+                case ast.Item.test_item(_):
+                    pass
+    for sf in stdlib.std_fns():
+        fns.insert(key: sf.path, value: std_fn_info(g: g0, sf: sf))
+    for sc in stdlib.std_consts():
+        cty = types.Ty.float_t if sc.ty == "Float" else types.Ty.int_t
+        consts.insert(key: sc.path, value: globals.ConstInfo(path: sc.path, mpath: globals.module_of(sc.path), ty: cty, public: true, is_std: true))
+    g = globals.Globals(fns: fns, records: records, enums: enums, consts: consts, roots: roots)
+    return globals.Built(g: g, diags: diags)

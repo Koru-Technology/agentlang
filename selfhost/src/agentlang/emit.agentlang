@@ -1,0 +1,640 @@
+module agentlang.emit
+
+type Ectx:
+    why "what the emitter knows while writing one function: globals, the locals in scope, and which of them are `mut` parameters (held as &mut Value)"
+    g: globals.Globals
+    fn_path: Text
+    locals: Set[Text]
+    muts: Set[Text]
+    invariant_types: Set[Text]
+
+fn rs_str(t: Text) -> Text:
+    why "a Rust string literal with the same characters"
+    out = "\""
+    for ch in t.chars():
+        if ch == "\\":
+            out = out + "\\\\"
+        elif ch == "\"":
+            out = out + "\\\""
+        elif ch == "\n":
+            out = out + "\\n"
+        elif ch == "\t":
+            out = out + "\\t"
+        else:
+            code = ch.code_point().unwrap_or(32)
+            if code < 32 or code == 127:
+                out = out + "\\u{" + hex(code) + "}"
+            else:
+                out = out + ch
+    return out + "\""
+
+fn hex(n: Int) -> Text:
+    digits = "0123456789abcdef"
+    if n < 16:
+        return digits.slice(n, n + 1)
+    return hex(n // 16) + digits.slice(n % 16, n % 16 + 1)
+
+fn mangle(path: Text) -> Text:
+    why "a Rust identifier for a qualified name; snake_case names never contain `__`, so `.` becomes `__`"
+    return path.replace(".", "__")
+
+fn span_rs(at: diag.Span) -> Text:
+    return "Span { line: " + at.line.to_text() + ", col: " + at.col.to_text() + " }"
+
+fn local_rs(name: Text) -> Text:
+    return "l_" + name
+
+fn mut_ref(c: Ectx, name: Text) -> Text:
+    why "a `&mut Value` to a local, for a `mut` argument"
+    if c.muts.contains(name):
+        return "&mut *" + local_rs(name)
+    return "&mut " + local_rs(name)
+
+fn float_rs(f: Float) -> Text:
+    t = f.to_text()
+    if t.contains("e") or t.contains("."):
+        return t + "f64"
+    return t + ".0f64"
+
+fn with_locals(c: Ectx, names: List[Text]) -> Ectx:
+    ls = c.locals
+    for n in names:
+        ls.add(n)
+    return Ectx(g: c.g, fn_path: c.fn_path, locals: ls, muts: c.muts, invariant_types: c.invariant_types)
+
+fn fail_rs(msg: Text, at: diag.Span) -> Text:
+    why "a Rust expression that fails the program here (its type fits any context)"
+    return "return rt.fail(" + rs_str(msg) + ", " + span_rs(at) + ")"
+
+fn ok_rs(call: Text, at: diag.Span) -> Text:
+    why "an operator call returning Result<Value, String>, as a Value or a runtime failure"
+    return "{ let r = " + call + "; rt.ok(r, " + span_rs(at) + ")? }"
+
+fn expr(c: Ectx, e: ast.Expr) -> Text:
+    match e.kind:
+        case ast.ExprKind.int_lit(n):
+            if n == -9223372036854775807 - 1:
+                return "Value::Int(i64::MIN)"
+            return "Value::Int(" + n.to_text() + ")"
+        case ast.ExprKind.float_lit(f):
+            return "Value::Float(" + float_rs(f) + ")"
+        case ast.ExprKind.text_lit(t):
+            return "Value::text(" + rs_str(t) + ")"
+        case ast.ExprKind.bool_lit(b):
+            if b:
+                return "Value::Bool(true)"
+            return "Value::Bool(false)"
+        case ast.ExprKind.list_lit(items):
+            return "Value::List(Rc::new(vec![" + items.map(fn(x): expr(c, x)).join(", ") + "]))"
+        case ast.ExprKind.map_lit(entries):
+            return "ops::map_of(vec![" + entries.map(fn(en): "(" + expr(c, en.key) + ", " + expr(c, en.value) + ")").join(", ") + "])"
+        case ast.ExprKind.path(segs):
+            return path_expr(c, segs, e.span)
+        case ast.ExprKind.field(b, name):
+            return ok_rs("ops::field(" + ref_expr(c, b) + ", " + rs_str(name) + ")", e.span)
+        case ast.ExprKind.call(callee, args):
+            return call_expr(c, callee, args, e.span)
+        case ast.ExprKind.binary(op, l, r):
+            return binary(op, c, l, r, e.span)
+        case ast.ExprKind.not_op(x):
+            return "Value::Bool(!" + expr(c, x) + ".as_bool())"
+        case ast.ExprKind.neg(x):
+            return ok_rs("ops::neg(" + expr(c, x) + ")", e.span)
+        case ast.ExprKind.try_op(x):
+            return "match ops::try_op(" + expr(c, x) + ") { Ok(v) => v, Err(Ok(r)) => return Ok(r), Err(Err(m)) => return rt.fail(m, " + span_rs(e.span) + ") }"
+        case ast.ExprKind.paren(x):
+            return expr(c, x)
+        case ast.ExprKind.result_ref:
+            return "l_result.clone()"
+        case ast.ExprKind.old_val(_):
+            return "o_" + e.id.to_text() + ".clone()"
+        case ast.ExprKind.closure(params, _, _, body):
+            return closure(c, params.map(fn(p): p.name), body)
+        case ast.ExprKind.cond(t, a, b):
+            return "(if " + expr(c, t) + ".as_bool() { " + expr(c, a) + " } else { " + expr(c, b) + " })"
+        case ast.ExprKind.index(_, _):
+            return "{ " + fail_rs("internal: indexing was not elaborated", e.span) + " }"
+
+fn binary(op: ast.BinOp, c: Ectx, le: ast.Expr, re: ast.Expr, at: diag.Span) -> Text:
+    l = expr(c, le)
+    r = expr(c, re)
+    if op == ast.BinOp.op_and:
+        return "Value::Bool(" + l + ".as_bool() && " + r + ".as_bool())"
+    if op == ast.BinOp.op_or:
+        return "Value::Bool(" + l + ".as_bool() || " + r + ".as_bool())"
+    if op == ast.BinOp.eq:
+        return "Value::Bool(ops::eqv(" + ref_expr(c, le) + ", " + ref_expr(c, re) + "))"
+    if op == ast.BinOp.ne:
+        return "Value::Bool(!ops::eqv(" + ref_expr(c, le) + ", " + ref_expr(c, re) + "))"
+    t = ast.op_text(op)
+    if op == ast.BinOp.lt or op == ast.BinOp.le or op == ast.BinOp.gt or op == ast.BinOp.ge:
+        return "Value::Bool(ops::order(" + rs_str(t) + ", " + ref_expr(c, le) + ", " + ref_expr(c, re) + "))"
+    if op == ast.BinOp.add:
+        return ok_rs("ops::add(" + l + ", " + r + ")", at)
+    if op == ast.BinOp.sub:
+        return ok_rs("ops::sub(" + l + ", " + r + ")", at)
+    if op == ast.BinOp.concat:
+        return ok_rs("ops::concat(" + l + ", " + r + ")", at)
+    return ok_rs("ops::arith(" + rs_str(t) + ", " + l + ", " + r + ")", at)
+
+fn fields_chain(base: Text, rest: List[Text], at: diag.Span) -> Text:
+    out = base
+    for f in rest:
+        out = ok_rs("ops::field(&" + out + ", " + rs_str(f) + ")", at)
+    return out
+
+fn std_const(full: Text) -> Text:
+    if full == "std.float.pi":
+        return "Value::Float(std::f64::consts::PI)"
+    if full == "std.float.e":
+        return "Value::Float(std::f64::consts::E)"
+    if full == "std.int.max_value":
+        return "Value::Int(i64::MAX)"
+    if full == "std.int.min_value":
+        return "Value::Int(i64::MIN)"
+    return ""
+
+fn const_read(c: Ectx, full: Text) -> Text:
+    match c.g.consts.get(full):
+        case some(ci):
+            if ci.is_std:
+                return std_const(full)
+            return "c_" + mangle(full) + "(rt)?"
+        case none:
+            return ""
+
+fn path_expr(c: Ectx, segs: List[Text], at: diag.Span) -> Text:
+    head = segs[0].unwrap()
+    if c.locals.contains(head):
+        if len(segs) == 1:
+            return local_rs(head) + ".clone()"
+        first = ok_rs("ops::field(&" + local_rs(head) + ", " + rs_str(segs[1].unwrap()) + ")", at)
+        return fields_chain(first, segs.slice(2, len(segs)), at)
+    full = segs.join(".")
+    k = len(segs)
+    while k >= 1 bound 1000:
+        prefix = segs.slice(0, k).join(".")
+        if c.g.consts.contains_key(prefix):
+            return fields_chain(const_read(c, prefix), segs.slice(k, len(segs)), at)
+        k = k - 1
+    if c.g.fns.contains_key(full):
+        return fn_value(c, full, at)
+    if len(segs) >= 2:
+        ep = segs.slice(0, len(segs) - 1).join(".")
+        if c.g.enums.contains_key(ep):
+            return "Value::variant_s(" + rs_str(ep) + ", " + rs_str(segs[len(segs) - 1].unwrap()) + ", vec![])"
+    return "{ " + fail_rs("unknown name " + full, at) + " }"
+
+fn fn_value(c: Ectx, full: Text, at: diag.Span) -> Text:
+    why "a named function used as a value: a closure that takes positional arguments"
+    fi = c.g.fns.get(full).unwrap()
+    if fi.is_std:
+        return "exec::lambda(" + rs_str(full) + ", move |rt: &mut Rt, mut args: Vec<Value>| -> R<Value> { natives::call(rt, " + rs_str(full) + ", &mut args, " + span_rs(at) + ") })"
+    parts: List[Text] = []
+    for p in fi.params:
+        if p.is_mut:
+            parts.append("&mut it.next().unwrap_or_default()")
+        else:
+            parts.append("it.next().unwrap_or_default()")
+    call_args = ["rt", span_rs(at)] + parts
+    return "exec::lambda(" + rs_str(full) + ", move |rt: &mut Rt, args: Vec<Value>| -> R<Value> { let mut it = args.into_iter(); f_" + mangle(full) + "(" + call_args.join(", ") + ") })"
+
+fn free_locals(c: Ectx, e: ast.Expr, out: mut Set[Text]):
+    why "the locals of the enclosing function a closure body reads (each is cloned into the closure)"
+    match e.kind:
+        case ast.ExprKind.path(segs):
+            head = segs[0].unwrap()
+            if c.locals.contains(head):
+                out.add(head)
+        case _:
+            for x in ast.children(e):
+                free_locals(c, x, mut out)
+
+fn closure(c: Ectx, params: List[Text], body: ast.Expr) -> Text:
+    caps: Set[Text] = set.new()
+    free_locals(c, body, mut caps)
+    pre = ""
+    for n in caps.to_list():
+        if not params.contains(n):
+            pre = pre + "let " + local_rs(n) + " = " + local_rs(n) + ".clone(); "
+    inner = Ectx(g: c.g, fn_path: c.fn_path, locals: c.locals, muts: set.new(), invariant_types: c.invariant_types)
+    ic = with_locals(inner, params)
+    binds = ""
+    for p in params:
+        binds = binds + "let " + local_rs(p) + " = it.next().unwrap_or_default(); "
+    return "{ " + pre + "exec::lambda(" + rs_str(c.fn_path) + ", move |rt: &mut Rt, args: Vec<Value>| -> R<Value> { let mut it = args.into_iter(); " + binds + "Ok(" + expr(ic, body) + ") }) }"
+
+fn arg_named(args: List[ast.Arg], name: Text) -> Option[ast.Arg]:
+    for a in args:
+        if a.name == name:
+            return some(a)
+    return none
+
+fn mut_target(a: ast.Arg) -> Text:
+    why "the local a `mut` argument names (the checker allows only a local)"
+    match a.value.kind:
+        case ast.ExprKind.path(segs):
+            return segs[0].unwrap()
+        case _:
+            return ""
+
+fn temps(c: Ectx, args: List[ast.Arg]) -> Text:
+    why "evaluate the ordinary arguments first, in source order, into t_<name>"
+    out = ""
+    for a in args:
+        if not a.is_mut:
+            out = out + "let t_" + a.name + " = " + expr(c, a.value) + "; "
+    return out
+
+fn call_expr(c: Ectx, callee: ast.Expr, args: List[ast.Arg], at: diag.Span) -> Text:
+    match callee.kind:
+        case ast.ExprKind.path(segs):
+            if not c.locals.contains(segs[0].unwrap()):
+                return call_path(c, segs.join("."), segs, args, at)
+        case _:
+            pass
+    return "{ let f = " + expr(c, callee) + "; let a = vec![" + args.map(fn(a): expr(c, a.value)).join(", ") + "]; rt.apply(&f, a, " + span_rs(at) + ")? }"
+
+fn call_path(c: Ectx, full: Text, segs: List[Text], args: List[ast.Arg], at: diag.Span) -> Text:
+    match c.g.fns.get(full):
+        case some(fi):
+            if fi.is_std:
+                return std_call(c, fi, args, at)
+            return user_call(c, fi, args, at)
+        case none:
+            pass
+    match c.g.records.get(full):
+        case some(r):
+            fs = r.fields.map(fn(f): "(" + rs_str(f.name) + ", t_" + f.name + ")").join(", ")
+            if c.invariant_types.contains(full):
+                return "{ " + temps(c, args) + "mk_" + mangle(full) + "(rt, " + span_rs(at) + ", vec![" + fs + "])? }"
+            return "{ " + temps(c, args) + "ops::record(" + rs_str(full) + ", vec![" + fs + "]) }"
+        case none:
+            pass
+    if len(segs) >= 2:
+        ep = segs.slice(0, len(segs) - 1).join(".")
+        vn = segs[len(segs) - 1].unwrap()
+        match c.g.enums.get(ep):
+            case some(en):
+                for v in en.variants:
+                    if v.name == vn:
+                        fs = v.fields.map(fn(f): "(" + rs_str(f.name) + ", t_" + f.name + ")").join(", ")
+                        return "{ " + temps(c, args) + "Value::variant_s(" + rs_str(ep) + ", " + rs_str(vn) + ", vec![" + fs + "]) }"
+            case none:
+                pass
+    return "{ " + fail_rs("cannot call " + full, at) + " }"
+
+fn user_call(c: Ectx, fi: globals.FnInfo, args: List[ast.Arg], at: diag.Span) -> Text:
+    parts = ["rt", span_rs(at)]
+    for p in fi.params:
+        match arg_named(args, p.name):
+            case some(a):
+                if a.is_mut:
+                    parts.append(mut_ref(c, mut_target(a)))
+                else:
+                    parts.append("t_" + a.name)
+            case none:
+                parts.append("Value::Unit")
+    return "{ " + temps(c, args) + "f_" + mangle(fi.path) + "(" + parts.join(", ") + ")? }"
+
+fn std_call(c: Ectx, fi: globals.FnInfo, args: List[ast.Arg], at: diag.Span) -> Text:
+    why "natives take the arguments in declared order; `mut` ones are moved in and written back"
+    pre = temps(c, args)
+    vals: List[Text] = []
+    back = ""
+    i = 0
+    for p in fi.params:
+        match arg_named(args, p.name):
+            case some(a):
+                if a.is_mut:
+                    target = mut_target(a)
+                    vals.append("std::mem::take(" + mut_ref(c, target) + ")")
+                    if c.muts.contains(target):
+                        back = back + "*" + local_rs(target) + " = std::mem::take(&mut v[" + i.to_text() + "]); "
+                    else:
+                        back = back + local_rs(target) + " = std::mem::take(&mut v[" + i.to_text() + "]); "
+                else:
+                    vals.append("t_" + a.name)
+            case none:
+                vals.append("Value::Unit")
+        i = i + 1
+    return "{ " + pre + "let mut v: [Value; " + len(vals).to_text() + "] = [" + vals.join(", ") + "]; let r = natives::call_id(rt, natives::ids::" + mangle(fi.path) + ", " + rs_str(fi.path) + ", &mut v, " + span_rs(at) + "); " + back + "r? }"
+
+fn pad(n: Int) -> Text:
+    requires n >= 0
+    return "    ".repeat(n)
+
+fn assign_rs(c: Ectx, name: Text, value: Text) -> Text:
+    if c.muts.contains(name):
+        return "*" + local_rs(name) + " = " + value + ";"
+    return local_rs(name) + " = " + value + ";"
+
+fn block(c: Ectx, stmts: List[ast.Stmt], ind: Int) -> Text:
+    out = ""
+    for s in stmts:
+        out = out + stmt(c, s, ind)
+    return out
+
+fn stmt(c: Ectx, s: ast.Stmt, ind: Int) -> Text:
+    p = pad(ind)
+    match s.kind:
+        case ast.StmtKind.let_stmt(name, _, value, _, _):
+            return p + assign_rs(c, name, expr(c, value)) + "\n"
+        case ast.StmtKind.assign(name, value):
+            match record_update(c, name, value, s.span):
+                case some(code):
+                    return p + code + "\n"
+                case none:
+                    return p + assign_rs(c, name, expr(c, value)) + "\n"
+        case ast.StmtKind.if_stmt(arms, else_body):
+            out = ""
+            for i in 0..<len(arms):
+                a = arms[i].unwrap()
+                kw = "} else if "
+                if i == 0:
+                    kw = p + "if "
+                out = out + kw + expr(c, a.test) + ".as_bool() {\n" + block(c, a.body, ind + 1) + p
+            match else_body:
+                case some(b):
+                    out = out + "} else {\n" + block(c, b.body, ind + 1) + p
+                case none:
+                    pass
+            return out + "}\n"
+        case ast.StmtKind.match_stmt(scrutinee, arms, else_body):
+            return match_rs(c, scrutinee, arms, else_body, s.span, ind)
+        case ast.StmtKind.for_stmt(loop_var, _, iter, body):
+            ic = with_locals(c, [loop_var])
+            match iter:
+                case ast.ForIter.range(lo, hi, inclusive):
+                    end = "hi.saturating_sub(1)"
+                    if inclusive:
+                        end = "hi"
+                    head = p + "{ let lo = " + expr(c, lo) + ".as_int(); let hi = " + expr(c, hi) + ".as_int(); let end = " + end + ";\n"
+                    return head + p + "for i in lo..=end {\n" + p + "    let " + local_rs(loop_var) + " = Value::Int(i);\n" + block(ic, body, ind + 1) + p + "} }\n"
+                case ast.ForIter.over(e):
+                    return p + "for " + local_rs(loop_var) + " in " + ok_rs("ops::items(" + ref_expr(c, e) + ")", s.span) + " {\n" + block(ic, body, ind + 1) + p + "}\n"
+        case ast.StmtKind.while_stmt(cond_e, limit, body):
+            tag = s.span.line.to_text() + "_" + s.span.col.to_text()
+            n = "n_" + tag
+            b = "b_" + tag
+            head = p + "let " + b + " = " + expr(c, limit) + ".as_int(); let mut " + n + ": i64 = 0;\n"
+            check = p + "    if " + n + " >= " + b + " { return rt.fail(format!(\"while loop exceeded its bound of {} iterations\", " + b + "), " + span_rs(s.span) + "); }\n" + p + "    " + n + " += 1;\n"
+            return head + p + "while " + expr(c, cond_e) + ".as_bool() {\n" + check + block(c, body, ind + 1) + p + "}\n"
+        case ast.StmtKind.return_stmt(value):
+            match value:
+                case some(e):
+                    return p + "return Ok(" + expr(c, e) + ");\n"
+                case none:
+                    return p + "return Ok(Value::Unit);\n"
+        case ast.StmtKind.expr_stmt(e):
+            return p + "let _ = " + expr(c, e) + ";\n"
+        case ast.StmtKind.fail_stmt(reason):
+            return p + fail_rs("fail: " + reason, s.span) + ";\n"
+        case ast.StmtKind.ignore_stmt(value, _):
+            return p + "let _ = " + expr(c, value) + ";\n"
+        case ast.StmtKind.todo_stmt:
+            return p + fail_rs("reached `todo`: this function has no implementation yet", s.span) + ";\n"
+        case ast.StmtKind.debug_stmt(e):
+            return p + "{ let v = " + expr(c, e) + "; rt.debug(&v, " + s.span.line.to_text() + "); }\n"
+        case ast.StmtKind.pass_stmt:
+            return ""
+        case ast.StmtKind.break_stmt:
+            return p + "break;\n"
+        case ast.StmtKind.continue_stmt:
+            return p + "continue;\n"
+
+fn pattern_test(pat: ast.Pattern) -> Text:
+    why "the Rust condition for one case (with the bindings it introduces, opened as a block)"
+    match pat:
+        case ast.Pattern.variant_pat(path, _, _):
+            segs = path.split(".")
+            ep = segs.slice(0, len(segs) - 1).join(".")
+            return "let Some(fs) = ops::variant_fields(s, " + rs_str(ep) + ", " + rs_str(segs[len(segs) - 1].unwrap()) + ")"
+        case ast.Pattern.int_pat(v, _):
+            return "*s == Value::Int(" + v.to_text() + ")"
+        case ast.Pattern.text_pat(v, _):
+            return "*s == Value::text(" + rs_str(v) + ")"
+        case ast.Pattern.bool_pat(v, _):
+            if v:
+                return "*s == Value::Bool(true)"
+            return "*s == Value::Bool(false)"
+
+fn pattern_binds(pat: ast.Pattern) -> List[Text]:
+    match pat:
+        case ast.Pattern.variant_pat(_, fields, _):
+            return fields.map(fn(f): f.bind)
+        case _:
+            return []
+
+fn match_rs(c: Ectx, scrutinee: ast.Expr, arms: List[ast.Arm], else_body: Option[ast.Block], at: diag.Span, ind: Int) -> Text:
+    p = pad(ind)
+    out = p + "{ let s: &Value = " + ref_expr(c, scrutinee) + ";\n"
+    for i in 0..<len(arms):
+        a = arms[i].unwrap()
+        kw = "} else if "
+        if i == 0:
+            kw = p + "if "
+        binds = pattern_binds(a.pattern)
+        lets = ""
+        for k in 0..<len(binds):
+            bn = binds[k].unwrap()
+            if bn != "_":
+                lets = lets + p + "    let " + local_rs(bn) + " = fs[" + k.to_text() + "].1.clone();\n"
+        ac = with_locals(c, binds.filter(fn(b): b != "_"))
+        out = out + kw + pattern_test(a.pattern) + " {\n" + lets + block(ac, a.body, ind + 1) + p
+    match else_body:
+        case some(b):
+            if len(arms) == 0:
+                return out + p + "{\n" + block(c, b.body, ind + 1) + p + "} }\n"
+            return out + "} else {\n" + block(c, b.body, ind + 1) + p + "} }\n"
+        case none:
+            if len(arms) == 0:
+                return out + p + fail_rs("no case matched", at) + "; }\n"
+            return out + "} else {\n" + p + "    " + fail_rs("no case matched", at) + ";\n" + p + "} }\n"
+
+fn let_names(stmts: List[ast.Stmt], out: mut Set[Text]):
+    why "every name a function assigns with `let`; they become Rust locals declared at the top, since a variable assigned in every branch is read after the branches"
+    for s in stmts:
+        match s.kind:
+            case ast.StmtKind.let_stmt(name, _, _, _, _):
+                out.add(name)
+            case _:
+                for b in citem.sub_blocks(s):
+                    let_names(b, mut out)
+
+fn olds_of(e: ast.Expr, out: mut List[ast.Expr]):
+    match e.kind:
+        case ast.ExprKind.old_val(_):
+            out.append(e)
+        case _:
+            for x in ast.children(e):
+                olds_of(x, mut out)
+
+fn param_decl(p: ast.Param) -> Text:
+    if p.is_mut:
+        return local_rs(p.name) + ": &mut Value"
+    return "mut " + local_rs(p.name) + ": Value"
+
+fn emit_fn(c0: Ectx, f: ast.FnDecl) -> Text:
+    path = c0.fn_path
+    name = "f_" + mangle(path)
+    muts: Set[Text] = set.new()
+    for p in f.params:
+        if p.is_mut:
+            muts.add(p.name)
+    lets: Set[Text] = set.new()
+    let_names(f.body, mut lets)
+    pnames = f.params.map(fn(p): p.name)
+    c = Ectx(g: c0.g, fn_path: path, locals: set.from_list(pnames).union(lets), muts: muts, invariant_types: c0.invariant_types)
+    decls = f.params.map(fn(p): param_decl(p)).join(", ")
+    pass_args = f.params.map(fn(p): local_rs(p.name)).join(", ")
+    has_contracts = len(f.requires) > 0 or len(f.ensures) > 0
+    inner = name + "_b"
+    if has_contracts:
+        inner = name + "_c"
+    out = "// " + path + "\nfn " + name + "(" + (["rt: &mut Rt", "at: Span"] + f.params.map(fn(p): param_decl(p))).join(", ") + ") -> R<Value> {\n"
+    out = out + "    rt.enter(" + rs_str(path) + ", at)?;\n    let r = " + inner + "(" + (["rt"] + pnames.map(fn(n): local_rs(n))).join(", ") + ");\n    rt.leave();\n    r\n}\n"
+    if has_contracts:
+        out = out + contracts_fn(c, f, name, decls)
+    out = out + "fn " + name + "_b(" + (["rt: &mut Rt"] + f.params.map(fn(p): param_decl(p))).join(", ") + ") -> R<Value> {\n"
+    for n in lets.to_list():
+        if not pnames.contains(n):
+            out = out + "    let mut " + local_rs(n) + " = Value::Unit;\n"
+    ignore(value: pass_args, why: "the body takes the parameters under the same names")
+    return out + block(c, f.body, 1) + "    Ok(Value::Unit)\n}\n"
+
+fn contracts_fn(c: Ectx, f: ast.FnDecl, name: Text, decls: Text) -> Text:
+    why "requires before the body (with the arguments shown on failure), old(...) values captured, ensures after with `result`"
+    out = "fn " + name + "_c(rt: &mut Rt"
+    if decls != "":
+        out = out + ", " + decls
+    out = out + ") -> R<Value> {\n"
+    shown_args = f.params.map(fn(p): "format!(\"" + p.name + " = {}\", " + local_rs(p.name) + ".show())").join(", ")
+    for r in f.requires:
+        out = out + "    if !" + expr(c, r.value) + ".as_bool() { return rt.fail(format!(\"precondition failed: requires {} (with {})\", " + rs_str(printer.expr(r.value)) + ", vec![" + shown_args + "].join(\", \")), " + span_rs(r.span) + "); }\n"
+    olds: List[ast.Expr] = []
+    for e in f.ensures:
+        olds_of(e.value, mut olds)
+    for o in olds:
+        match o.kind:
+            case ast.ExprKind.old_val(x):
+                out = out + "    let o_" + o.id.to_text() + " = " + expr(c, x) + ";\n"
+            case _:
+                pass
+    body_args = f.params.map(fn(p): call_arg(p))
+    out = out + "    let l_result = " + name + "_b(" + (["rt"] + body_args).join(", ") + ")?;\n"
+    for e in f.ensures:
+        out = out + "    if !" + expr(c, e.value) + ".as_bool() { return rt.fail(format!(\"postcondition failed: ensures {} (result = {})\", " + rs_str(printer.expr(e.value)) + ", l_result.show()), " + span_rs(e.span) + "); }\n"
+    return out + "    Ok(l_result)\n}\n"
+
+fn call_arg(p: ast.Param) -> Text:
+    if p.is_mut:
+        return "&mut *" + local_rs(p.name)
+    return local_rs(p.name) + ".clone()"
+
+fn emit_const(c0: Ectx, path: Text, value: ast.Expr) -> Text:
+    c = Ectx(g: c0.g, fn_path: path, locals: set.new(), muts: set.new(), invariant_types: c0.invariant_types)
+    out = "// " + path + "\nfn c_" + mangle(path) + "(rt: &mut Rt) -> R<Value> {\n"
+    out = out + "    thread_local! { static C: std::cell::RefCell<Option<Value>> = std::cell::RefCell::new(None); }\n"
+    out = out + "    if let Some(v) = C.with(|c| c.borrow().clone()) { return Ok(v); }\n"
+    out = out + "    let v = " + expr(c, value) + ";\n    C.with(|c| *c.borrow_mut() = Some(v.clone()));\n    Ok(v)\n}\n"
+    return out
+
+fn emit_record_check(c0: Ectx, path: Text, t: ast.TypeDecl) -> Text:
+    why "a record type with invariants is built through a function that checks them"
+    names = t.fields.map(fn(f): f.name)
+    c = Ectx(g: c0.g, fn_path: path, locals: set.from_list(names), muts: set.new(), invariant_types: c0.invariant_types)
+    out = "// " + path + "\nfn mk_" + mangle(path) + "(rt: &mut Rt, at: Span, fields: Vec<(&'static str, Value)>) -> R<Value> {\n"
+    for i in 0..<len(names):
+        out = out + "    let " + local_rs(names[i].unwrap()) + " = fields[" + i.to_text() + "].1.clone();\n"
+    for inv in t.invariants:
+        out = out + "    if !" + expr(c, inv.value) + ".as_bool() { let shown = ops::record(" + rs_str(path) + ", fields.clone()).show(); return rt.fail(format!(\"invariant `{}` violated by {}\", " + rs_str(printer.expr(inv.value)) + ", shown), at); }\n"
+    return out + "    Ok(ops::record(" + rs_str(path) + ", fields))\n}\n"
+
+fn entry_of(g: globals.Globals) -> Option[Text]:
+    why "the program starts at the first `main` without parameters, by path"
+    found: List[Text] = []
+    for fi in g.fns.values():
+        if not fi.is_std and fi.path.ends_with(".main") and len(fi.params) == 0:
+            found.append(fi.path)
+    return found.sort().first()
+
+pub fn program(mods: List[ast.Module], g: globals.Globals, grants: List[Text]) -> Result[Text, Text]:
+    why "the Rust source of a whole program: one Rust function per Agentlang function, on the shared runtime"
+    entry = entry_of(g)
+    if entry.is_none():
+        return err("no entry point: define `pub fn main() -> Unit` in a module")
+    inv: Set[Text] = set.new()
+    for m in mods:
+        for it in m.items:
+            match it:
+                case ast.Item.type_item(t):
+                    if len(t.invariants) > 0:
+                        inv.add(m.path + "." + t.name)
+                case _:
+                    pass
+    c = Ectx(g: g, fn_path: "", locals: set.new(), muts: set.new(), invariant_types: inv)
+    out = "// Generated by the Agentlang compiler. Do not edit.\n#![allow(unused, non_snake_case, unreachable_code, unused_braces, unused_parens)]\n"
+    out = out + "use agentlang_rt::exec::{self, Rt};\nuse agentlang_rt::{natives, ops, Host, R, Span, Value};\nuse std::rc::Rc;\n\n"
+    out = out + "fn main() {\n    std::process::exit(exec::run_main(f_" + mangle(entry.unwrap()) + ", &[" + grants.map(fn(x): rs_str(x)).join(", ") + "]));\n}\n\n"
+    for m in mods:
+        for it in m.items:
+            match it:
+                case ast.Item.fn_item(f):
+                    fc = Ectx(g: g, fn_path: m.path + "." + f.name, locals: set.new(), muts: set.new(), invariant_types: inv)
+                    out = out + emit_fn(fc, f) + "\n"
+                case ast.Item.const_item(k):
+                    out = out + emit_const(c, m.path + "." + k.name, k.value) + "\n"
+                case ast.Item.type_item(t):
+                    if len(t.invariants) > 0:
+                        out = out + emit_record_check(c, m.path + "." + t.name, t) + "\n"
+                case _:
+                    pass
+    return ok(out)
+
+fn ref_expr(c: Ectx, e: ast.Expr) -> Text:
+    why "a `&Value` for an expression that is only read: a local is borrowed instead of cloned"
+    match e.kind:
+        case ast.ExprKind.path(segs):
+            if len(segs) == 1 and c.locals.contains(segs[0].unwrap()):
+                return "&" + local_rs(segs[0].unwrap())
+            return "&" + expr(c, e)
+        case ast.ExprKind.paren(x):
+            return ref_expr(c, x)
+        case _:
+            return "&" + expr(c, e)
+
+fn copies_field(a: ast.Arg, base: Text) -> Bool:
+    why "the argument is `base.<same name>`: the field is kept as it is"
+    match a.value.kind:
+        case ast.ExprKind.path(segs):
+            return len(segs) == 2 and segs[0].unwrap() == base and segs[1].unwrap() == a.name
+        case _:
+            return false
+
+fn record_update(c: Ectx, name: Text, value: ast.Expr, at: diag.Span) -> Option[Text]:
+    why "`x = T(f: v, g: x.g, ...)` updates the changed fields of x in place instead of rebuilding T"
+    match value.kind:
+        case ast.ExprKind.call(callee, args):
+            match callee.kind:
+                case ast.ExprKind.path(segs):
+                    full = segs.join(".")
+                    if c.locals.contains(segs[0].unwrap()) or c.invariant_types.contains(full):
+                        return none
+                    match c.g.records.get(full):
+                        case some(r):
+                            changed = args.filter(fn(a): not copies_field(a, name))
+                            if len(changed) * 2 > len(r.fields) or len(args) != len(r.fields):
+                                return none
+                            names = r.fields.map(fn(f): rs_str(f.name)).join(", ")
+                            ups = changed.map(fn(a): "(" + rs_str(a.name) + ", t_" + a.name + ")").join(", ")
+                            target = "&mut " + local_rs(name)
+                            if c.muts.contains(name):
+                                target = "&mut *" + local_rs(name)
+                            return some("{ " + temps(c, changed) + "let r = ops::update(" + target + ", " + rs_str(full) + ", &[" + names + "], [" + ups + "]); rt.ok(r, " + span_rs(at) + ")?; }")
+                        case none:
+                            return none
+                case _:
+                    return none
+        case _:
+            return none

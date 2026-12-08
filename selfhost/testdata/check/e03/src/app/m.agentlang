@@ -1,0 +1,120 @@
+module app.m
+
+pub fn two(a: Int, b: Int) -> Int:
+    return a + b
+
+fn add_one(xs: mut List[Int]):
+    xs.push(1)
+
+pub fn use_private(a: Int) -> Int:
+    return app.n.secret(a) + app.n.visible(a)
+
+pub fn opaque_ctor() -> Int:
+    h = std.html.Html(markup: "x")
+    return 0
+
+pub fn arg_order(f: fn(a: Int, b: Int) -> Int) -> Int:
+    return f(b: 1, a: 2)
+
+pub fn mut_literal():
+    add_one(mut [1])
+
+pub fn unknown_ty(x: app.m.Nope) -> Int:
+    return 0
+
+pub fn short_ty(x: Strng) -> Int:
+    return 0
+
+pub fn annot():
+    xs = []
+    ignore(value: xs, why: "test")
+
+pub fn else_enum(s: app.n.Color) -> Int:
+    match s:
+        case app.n.Color.red:
+            return 1
+        case _:
+            return 2
+
+pub fn loose_types(xs: List[Int]) -> Int:
+    total = 0
+    for x in xs:
+        total += x
+    ys = xs.map(fn(x): x + 1)
+    m = {}
+    m["a"] = 1
+    return total + len(ys) + len(m)
+
+pub fn opt_chain(xs: List[Text]) -> Text:
+    return xs[0].upper()
+
+pub fn pyish(t: Text) -> Text:
+    return t.strip().lower().replace("a", "b")
+
+pub fn generic[T](xs: List[T]) -> Int:
+    return len(xs)
+
+pub fn bad_generic[t](xs: List[t]) -> Int:
+    return len(xs)
+
+pub fn effvar[T, e](xs: List[T], f: fn(x: T) -> Bool effects {e}) -> Int:
+    effects {e}
+    return xs.count(f)
+
+pub fn try_ok(t: Text) -> Result[Int, Text]:
+    n = int(t)?
+    return ok(n)
+
+pub fn cond_expr(a: Int) -> Int:
+    return 1 if a > 0 else 2
+
+pub fn closure_ret(xs: List[Int]) -> List[Text]:
+    return xs.map(fn(x): x.to_text())
+
+pub fn untrusted_use(u: Untrusted[Text]) -> Int:
+    return len(u)
+
+pub fn set_ops(xs: List[Int]) -> Int:
+    s = set.from_list(xs)
+    s.add(3)
+    return len(s)
+
+pub fn index_assign(xs: List[Int]) -> List[Int]:
+    ys = xs
+    ys[0] = 5
+    return ys
+
+pub fn while_loop(n: Int) -> Int:
+    i = 0
+    while i < n bound 100:
+        i = i + 1
+        if i == 3:
+            continue
+        if i == 7:
+            break
+    return i
+
+test "covers nothing":
+    covers app.m.nope
+    expect two(1, 2) == 3
+
+test "wrong module":
+    covers app.n.visible
+    expect two(1, 2) == 3
+
+test "no covers":
+    expect two(1, 2) == 3
+
+test "empty":
+    covers app.m.two
+    let x: Int = 1
+
+property "fn gen":
+    covers app.m.two
+    forall f: fn(x: Int) -> Int
+    expect two(1, 2) == 3
+
+property "both sides":
+    covers app.m.two
+    forall a: Int
+    expect two(a, 1) == two(1, a)

@@ -1,0 +1,244 @@
+module agentlang.cstmt
+
+fn block(cx: mut ctx.Cx, stmts: List[ast.Stmt]) -> Bool:
+    why "check a block in its own scope; true when it never completes normally"
+    cscope.push_scope(cx)
+    div = false
+    for s in stmts:
+        if div:
+            d = diag.error("E-UNREACHABLE", s.span, "unreachable statement: the previous statement always returns or fails")
+            cscope.report(cx, diag.fix(d, "delete_line", str(s.span.line)))
+            break
+        div = stmt(cx, s)
+    cscope.pop_scope(cx)
+    return div
+
+fn stmt(cx: mut ctx.Cx, s: ast.Stmt) -> Bool:
+    why "a variable first assigned in every branch lives on after the `if`/`match`"
+    names = ast.exported_of(s)
+    if names.is_empty():
+        return stmt_inner(cx, s)
+    ws = cx.take_want()
+    ws.append(ctx.Want(names: names, got: []))
+    cx.set_want(ws)
+    d = stmt_inner(cx, s)
+    ws2 = cx.take_want()
+    w = ws2.pop().unwrap()
+    cx.set_want(ws2)
+    for n in names:
+        tys = w.got.filter(fn(g): g.name == n)
+        if not tys.is_empty():
+            first = tys[0].unwrap()
+            for t in tys.slice(1, len(tys)):
+                if not cunify.unify_quiet(cx, first.ty, t.ty):
+                    a = cunify.zonk(cx, first.ty)
+                    b = cunify.zonk(cx, t.ty)
+                    cscope.report(cx, diag.error("E-TYPE", t.span, "`" + n + "` is " + types.show(a) + " in one branch and " + types.show(b) + " in another; a variable has one type"))
+            cscope.push_local(cx, ctx.Local(name: n, ty: first.ty, mutable: true, kind: "implicit", span: s.span, used: true, mutated: true, level: cx.level, decl_id: 0))
+    return d
+
+fn let_stmt(cx: mut ctx.Cx, s: ast.Stmt, name: Text, ty: Option[ast.TypeExpr], value: ast.Expr, mutable: Bool, implicit: Bool):
+    t = types.Ty.error_t
+    match ty:
+        case some(te):
+            t = cexpr.resolve_or_report(cx, te)
+            ignore(value: cscope.check_expr(cx, value, t), why: "the value has the declared type")
+        case none:
+            t = cexpr.expr(cx, value, none)
+            if cunify.zonk(cx, t) == types.Ty.unit_t:
+                cscope.report(cx, diag.error("E-TYPE", s.span, "`" + name + "` would hold Unit: the call returns nothing; call it on its own line"))
+            lt = cx.take_let_types()
+            lt.append(ctx.PendingType(id: value.id, ty: t, span: s.span, name: name))
+            cx.set_let_types(lt)
+    kind = "implicit" if implicit else ("var" if mutable else "let")
+    cscope.declare(cx, name, t, mutable, kind, s.span)
+    cscope.set_last_decl_id(cx, name, value.id)
+
+fn assign_stmt(cx: mut ctx.Cx, s: ast.Stmt, name: Text, value: ast.Expr):
+    match cscope.lookup(cx, name):
+        case none:
+            cexpr.unknown_name(cx, [name], s.span)
+            ignore(value: cexpr.expr(cx, value, none), why: "checked for its own errors")
+        case some(idx):
+            l = cscope.local_at(cx, idx)
+            if not l.mutable:
+                fix = "declare it with `var` instead of `let`" if l.kind == "let" else "copy it into a `var`"
+                cscope.report(cx, diag.error("E-ASSIGN-IMMUTABLE", s.span, "`" + name + "` is immutable; " + fix))
+            if l.level < cx.level:
+                cscope.report(cx, diag.error("E-CAPTURE-MUT", s.span, "a closure cannot assign captured values"))
+            cscope.mark_mutated(cx, idx)
+            ignore(value: cscope.check_expr(cx, value, l.ty), why: "the value has the variable's type")
+
+fn if_stmt(cx: mut ctx.Cx, arms: List[ast.IfArm], else_body: Option[ast.Block]) -> Bool:
+    all = true
+    for a in arms:
+        ignore(value: cscope.check_expr(cx, a.test, types.Ty.bool_t), why: "a condition is Bool")
+        d = block(cx, a.body)
+        all = all and d
+    match else_body:
+        case some(b):
+            d = block(cx, b.body)
+            return all and d
+        case none:
+            return false
+
+fn stmt_inner(cx: mut ctx.Cx, s: ast.Stmt) -> Bool:
+    match s.kind:
+        case ast.StmtKind.let_stmt(name, ty, value, mutable, implicit):
+            let_stmt(cx, s, name, ty, value, mutable, implicit)
+            return false
+        case ast.StmtKind.assign(name, value):
+            assign_stmt(cx, s, name, value)
+            return false
+        case ast.StmtKind.if_stmt(arms, else_body):
+            return if_stmt(cx, arms, else_body)
+        case ast.StmtKind.match_stmt(scrutinee, arms, else_body):
+            return cmatch.match_stmt(cx, scrutinee, arms, else_body, s.span)
+        case ast.StmtKind.for_stmt(loop_var, ty, iter, body):
+            for_stmt(cx, s, loop_var, ty, iter, body)
+            return false
+        case ast.StmtKind.while_stmt(cond, limit, body):
+            ignore(value: cscope.check_expr(cx, cond, types.Ty.bool_t), why: "a condition is Bool")
+            ignore(value: cscope.check_expr(cx, limit, types.Ty.int_t), why: "a bound is an Int")
+            loop_body(cx, body)
+            return false
+        case ast.StmtKind.pass_stmt:
+            return false
+        case ast.StmtKind.break_stmt:
+            outside_loop(cx, s, "break")
+            return true
+        case ast.StmtKind.continue_stmt:
+            outside_loop(cx, s, "continue")
+            return true
+        case ast.StmtKind.return_stmt(value):
+            return_stmt(cx, s, value)
+            return true
+        case ast.StmtKind.expr_stmt(e):
+            expr_stmt(cx, s, e)
+            return false
+        case ast.StmtKind.fail_stmt(reason):
+            if reason.trim().is_empty():
+                cscope.report(cx, diag.error("E-WHY-EMPTY", s.span, "fail needs a reason"))
+            return true
+        case ast.StmtKind.ignore_stmt(value, reason):
+            if cunify.zonk(cx, cexpr.expr(cx, value, none)) == types.Ty.unit_t:
+                cscope.report(cx, diag.error("E-SYNTAX", s.span, "nothing to ignore: the value is Unit; call it directly"))
+            if reason.trim().is_empty():
+                cscope.report(cx, diag.error("E-WHY-EMPTY", s.span, "ignore needs a reason"))
+            return false
+        case ast.StmtKind.todo_stmt:
+            cx.set_has_todo(true)
+            return true
+        case ast.StmtKind.debug_stmt(e):
+            cx.set_has_debug(true)
+            ignore(value: cexpr.expr(cx, e, none), why: "checked for its own errors")
+            return false
+
+fn outside_loop(cx: mut ctx.Cx, s: ast.Stmt, w: Text):
+    if cx.loop_depth == 0:
+        cscope.report(cx, diag.error("E-SYNTAX", s.span, "`" + w + "` outside a loop"))
+
+fn loop_body(cx: mut ctx.Cx, body: List[ast.Stmt]):
+    cx.set_loop_depth(cx.loop_depth + 1)
+    ignore(value: block(cx, body), why: "a loop body may always end; the loop goes on after it")
+    cx.set_loop_depth(cx.loop_depth - 1)
+
+fn return_stmt(cx: mut ctx.Cx, s: ast.Stmt, value: Option[ast.Expr]):
+    ret = cx.ret
+    match value:
+        case none:
+            if ret != types.Ty.unit_t:
+                cscope.report(cx, diag.error("E-TYPE", s.span, "`return` without a value in a function returning " + types.show(ret)))
+        case some(x):
+            if ret == types.Ty.unit_t and cx.ret_omitted:
+                t = cunify.zonk(cx, cexpr.expr(cx, x, none))
+                d = diag.error("E-RETURN-TYPE", s.span, "this returns " + types.show(t) + " but the function header has no `-> Type`")
+                d = diag.fix(d, "add_return_type", " -> " + types.show(t))
+                cscope.report(cx, diag.note(d, "write the return type after the parameters: `fn name(x: Int) -> Int:`"))
+            elif ret == types.Ty.unit_t:
+                cscope.report(cx, diag.error("E-TYPE", s.span, "this function returns Unit: write a bare `return`"))
+            else:
+                ignore(value: cscope.check_expr(cx, x, ret), why: "the value has the return type")
+
+fn is_call(e: ast.Expr) -> Bool:
+    match e.kind:
+        case ast.ExprKind.call(_, _):
+            return true
+        case ast.ExprKind.try_op(x):
+            match x.kind:
+                case ast.ExprKind.call(_, _):
+                    return true
+                case _:
+                    return false
+        case _:
+            return false
+
+fn expr_stmt(cx: mut ctx.Cx, s: ast.Stmt, e: ast.Expr):
+    t = cunify.zonk(cx, cexpr.expr(cx, e, none))
+    is_result = types.is_named(t, types.result_path)
+    if not is_call(e):
+        cscope.report(cx, diag.error("E-SYNTAX", s.span, "an expression on its own line must be a call; did you mean `return`, `let` or an assignment?"))
+    elif t != types.Ty.unit_t and not types.has_error(t) and not (cops.discardable_call(e) and not is_result):
+        src = printer.expr(e)
+        code = "E-RESULT-DROPPED" if is_result else "E-UNUSED-RESULT"
+        d = diag.error(code, s.span, "the value of type " + types.show(t) + " is discarded")
+        d = diag.fix(d, "replace", "let name: " + types.show(t) + " = " + src)
+        cscope.report(cx, diag.fix(d, "replace", "ignore(value: " + src + ", why: \"...\")"))
+
+fn for_stmt(cx: mut ctx.Cx, s: ast.Stmt, loop_var: Text, ty: Option[ast.TypeExpr], iter: ast.ForIter, body: List[ast.Stmt]):
+    vt = types.Ty.int_t
+    match ty:
+        case some(te):
+            vt = cexpr.resolve_or_report(cx, te)
+        case none:
+            match iter:
+                case ast.ForIter.over(e):
+                    vt = cunify.fresh(cx)
+                    ft = cx.take_for_types()
+                    ft.append(ctx.PendingType(id: e.id, ty: vt, span: s.span, name: loop_var))
+                    cx.set_for_types(ft)
+                case ast.ForIter.range(_, _, _):
+                    vt = types.Ty.int_t
+    match iter:
+        case ast.ForIter.range(lo, hi, _):
+            ignore(value: cscope.check_expr(cx, lo, types.Ty.int_t), why: "range bounds are Int")
+            ignore(value: cscope.check_expr(cx, hi, types.Ty.int_t), why: "range bounds are Int")
+            if vt != types.Ty.int_t and vt != types.Ty.error_t:
+                cscope.report(cx, diag.replace_fix(diag.error("E-TYPE", s.span, "a range yields Int, but the loop variable is declared " + types.show(vt)), "Int"))
+        case ast.ForIter.over(e):
+            iter_elem(cx, s, loop_var, vt, e)
+    cscope.push_scope(cx)
+    cscope.declare(cx, loop_var, vt, false, "for", s.span)
+    loop_body(cx, body)
+    cscope.pop_scope(cx)
+
+fn iter_elem(cx: mut ctx.Cx, s: ast.Stmt, loop_var: Text, vt: types.Ty, e: ast.Expr):
+    it = cunify.zonk(cx, cexpr.expr(cx, e, none))
+    el = types.Ty.error_t
+    what = ""
+    match it:
+        case types.Ty.list_t(x):
+            el = x
+            what = "the elements are"
+        case types.Ty.set_t(x):
+            el = x
+            what = "the elements are"
+        case types.Ty.map_t(k, _):
+            # Python semantics: a map yields its keys (in key order)
+            el = k
+            what = "the map keys are"
+        case types.Ty.text_t:
+            if not cunify.unify(cx, vt, types.Ty.text_t):
+                cscope.report(cx, diag.replace_fix(diag.error("E-TYPE", s.span, "loop variable `" + loop_var + "` over Text is a one-character Text"), "Text"))
+            return
+        case types.Ty.int_t:
+            cscope.report(cx, diag.error("E-TYPE", e.span, "an Int is not iterable: write a range such as 0..<n"))
+            return
+        case types.Ty.error_t:
+            return
+        case _:
+            cscope.report(cx, diag.error("E-TYPE", e.span, "cannot iterate over " + types.show(it)))
+            return
+    if not cunify.unify(cx, vt, el):
+        ez = cunify.zonk(cx, el)
+        cscope.report(cx, diag.replace_fix(diag.error("E-TYPE", s.span, "loop variable `" + loop_var + "` is declared " + types.show(vt) + " but " + what + " " + types.show(ez)), types.show(ez)))

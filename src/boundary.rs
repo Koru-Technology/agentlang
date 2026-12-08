@@ -63,13 +63,13 @@ pub fn values(g: &Globals, t: &Ty, depth: u32, invariant_types: &BTreeSet<String
                 // all-first, all-second, then each field varied alone
                 let mut out = vec![];
                 for pick in 0..2 {
-                    out.push(Value::Rec(Rc::new((p.clone(), cols.iter().map(|(n, vs)| (n.clone(), vs[pick.min(vs.len() - 1)].clone())).collect()))));
+                    out.push(Value::Rec(Rc::new((crate::value::intern(p), cols.iter().map(|(n, vs)| (crate::value::intern(n), vs[pick.min(vs.len() - 1)].clone())).collect()))));
                 }
                 for (i, (_, vs)) in cols.iter().enumerate() {
                     for v in vs.iter().skip(2).take(2) {
                         out.push(Value::Rec(Rc::new((
-                            p.clone(),
-                            cols.iter().enumerate().map(|(j, (n, ws))| (n.clone(), if i == j { v.clone() } else { ws[0].clone() })).collect(),
+                            crate::value::intern(p),
+                            cols.iter().enumerate().map(|(j, (n, ws))| (crate::value::intern(n), if i == j { v.clone() } else { ws[0].clone() })).collect(),
                         ))));
                     }
                 }
@@ -84,7 +84,7 @@ pub fn values(g: &Globals, t: &Ty, depth: u32, invariant_types: &BTreeSet<String
                     }
                     let reps = cols.iter().map(|(_, vs)| vs.len()).max().unwrap_or(1).min(if p == OPTION { 4 } else { 2 });
                     for k in 0..reps {
-                        out.push(Value::variant(p, vn, cols.iter().map(|(n, vs)| (n.clone(), vs[k.min(vs.len() - 1)].clone())).collect()));
+                        out.push(Value::variant(p, vn, cols.iter().map(|(n, vs)| (crate::value::intern(n), vs[k.min(vs.len() - 1)].clone())).collect()));
                     }
                 }
                 out

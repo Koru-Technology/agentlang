@@ -70,6 +70,8 @@ pub const STD_FNS: &[StdFn] = &[
     f!("std.int.clamp", "(value: Int, low: Int, high: Int) -> Int", "value limited to low..=high"),
     f!("std.int.pow", "(base: Int, exponent: Int) -> Int", "base^exponent; exponent >= 0; overflow fails"),
     f!("std.int.sign", "(value: Int) -> Int", "-1, 0 or 1"),
+    // ---- std.bool
+    f!("std.bool.to_text", "(value: Bool) -> Text", "\"true\" or \"false\""),
     // ---- std.float
     f!("std.float.to_text", "(value: Float) -> Text", "shortest decimal text that round-trips, always with a dot: 2.0, 0.1"),
     f!("std.float.floor", "(value: Float) -> Int", "largest Int <= value (fails if out of range)"),
@@ -188,6 +190,11 @@ pub const STD_FNS: &[StdFn] = &[
     f!("std.fs.write_text", "(path: Text, text: Text) -> std.result.Result[Unit, std.fs.Error]", "{fs.write}", "create or replace a file"),
     f!("std.fs.delete", "(path: Text) -> std.result.Result[Unit, std.fs.Error]", "{fs.delete}", "delete a file"),
     f!("std.fs.exists", "(path: Text) -> Bool", "{fs.read}", "whether a file exists"),
+    f!("std.fs.is_dir", "(path: Text) -> Bool", "{fs.read}", "whether a directory exists"),
+    f!("std.fs.list_dir", "(path: Text) -> std.result.Result[List[Text], std.fs.Error]", "{fs.read}", "names of the entries of a directory, sorted"),
+    f!("std.fs.make_dir", "(path: Text) -> std.result.Result[Unit, std.fs.Error]", "{fs.write}", "create a directory and any missing parents (ok if it exists)"),
+    f!("std.proc.exit", "(code: Int) -> Unit", "{proc}", "end the program with this exit code"),
+    f!("std.proc.run", "(program: Text, args: List[Text]) -> std.result.Result[Int, std.fs.Error]", "{proc}", "run a program (found on PATH) with the same standard streams and wait for its exit code"),
     f!("std.clock.now_ms", "() -> Int", "{clock}", "milliseconds since the Unix epoch (fixed at 0 in tests)"),
     f!("std.random.int", "(low: Int, high: Int) -> Int", "{random}", "uniform in low..<high (fixed seed in tests)"),
     f!("std.env.get", "(name: Text) -> std.option.Option[Untrusted[Text]]", "{env}", "environment variable"),

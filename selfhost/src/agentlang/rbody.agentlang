@@ -1,0 +1,414 @@
+module agentlang.rbody
+
+fn res_expr(rx: resolve.Rx, sc: List[Text], e: ast.Expr) -> ast.Expr:
+    return ast.Expr(kind: res_kind(rx: rx, sc: sc, k: e.kind), span: e.span, id: e.id)
+
+fn res_kind(rx: resolve.Rx, sc: List[Text], k: ast.ExprKind) -> ast.ExprKind:
+    match k:
+        case ast.ExprKind.path(segs):
+            if sc.contains(segs.get(0).unwrap()):
+                return k
+            match resolve.value(n: rx.names, segs: segs, mpath: rx.mpath):
+                case some(q):
+                    return ast.ExprKind.path(q)
+                case none:
+                    return k
+        case ast.ExprKind.list_lit(items):
+            return ast.ExprKind.list_lit(items.map(fn(x): res_expr(rx: rx, sc: sc, e: x)))
+        case ast.ExprKind.map_lit(entries):
+            return ast.ExprKind.map_lit(entries.map(fn(en): ast.MapEntry(key: res_expr(rx: rx, sc: sc, e: en.key), value: res_expr(rx: rx, sc: sc, e: en.value))))
+        case ast.ExprKind.field(base: b, name: name):
+            return ast.ExprKind.field(base: res_expr(rx: rx, sc: sc, e: b), name: name)
+        case ast.ExprKind.call(callee, args):
+            return ast.ExprKind.call(callee: res_expr(rx: rx, sc: sc, e: callee), args: args.map(fn(a): ast.Arg(name: a.name, value: res_expr(rx: rx, sc: sc, e: a.value), is_mut: a.is_mut, span: a.span)))
+        case ast.ExprKind.binary(op: op, left: l, right: r):
+            return ast.ExprKind.binary(op: op, left: res_expr(rx: rx, sc: sc, e: l), right: res_expr(rx: rx, sc: sc, e: r))
+        case ast.ExprKind.index(base: b, key: i):
+            return ast.ExprKind.index(base: res_expr(rx: rx, sc: sc, e: b), key: res_expr(rx: rx, sc: sc, e: i))
+        case ast.ExprKind.cond(test: c, then: a, other: b):
+            return ast.ExprKind.cond(test: res_expr(rx: rx, sc: sc, e: c), then: res_expr(rx: rx, sc: sc, e: a), other: res_expr(rx: rx, sc: sc, e: b))
+        case ast.ExprKind.not_op(x):
+            return ast.ExprKind.not_op(res_expr(rx: rx, sc: sc, e: x))
+        case ast.ExprKind.neg(x):
+            return ast.ExprKind.neg(res_expr(rx: rx, sc: sc, e: x))
+        case ast.ExprKind.try_op(x):
+            return ast.ExprKind.try_op(res_expr(rx: rx, sc: sc, e: x))
+        case ast.ExprKind.paren(x):
+            return ast.ExprKind.paren(res_expr(rx: rx, sc: sc, e: x))
+        case ast.ExprKind.old_val(x):
+            return ast.ExprKind.old_val(res_expr(rx: rx, sc: sc, e: x))
+        case ast.ExprKind.closure(params: params, ret: ret, effects: effs, body: body):
+            ps = params.map(fn(p): ast.ClosureParam(name: p.name, ty: resolve.res_opt_type(rx: rx, t: p.ty), span: p.span))
+            inner = sc ++ params.map(fn(p): p.name)
+            return ast.ExprKind.closure(params: ps, ret: resolve.res_opt_type(rx: rx, t: ret), effects: effs, body: res_expr(rx: rx, sc: inner, e: body))
+        case ast.ExprKind.int_lit(_):
+            return k
+        case ast.ExprKind.float_lit(_):
+            return k
+        case ast.ExprKind.text_lit(_):
+            return k
+        case ast.ExprKind.bool_lit(_):
+            return k
+        case ast.ExprKind.result_ref:
+            return k
+
+fn res_pattern(rx: resolve.Rx, p: ast.Pattern) -> ast.Pattern:
+    match p:
+        case ast.Pattern.variant_pat(path: path, fields: fields, span: sp):
+            q = path
+            match resolve.value(n: rx.names, segs: path.split("."), mpath: rx.mpath):
+                case some(x):
+                    q = x.join(".")
+                case none:
+                    q = path
+            match rx.names.variants.get(q):
+                case some(names):
+                    free = names.filter(fn(n): not fields.any(fn(f): f.field == n))
+                    out: List[ast.PatField] = []
+                    for f in fields:
+                        if f.field.is_empty() and not free.is_empty():
+                            out.push(ast.PatField(field: free.get(0).unwrap(), bind: f.bind, span: f.span))
+                            free = free.slice(from: 1, to: free.len())
+                        else:
+                            out.push(f)
+                    return ast.Pattern.variant_pat(path: q, fields: out, span: sp)
+                case none:
+                    return ast.Pattern.variant_pat(path: q, fields: fields, span: sp)
+        case ast.Pattern.int_pat(value: _, span: _):
+            return p
+        case ast.Pattern.text_pat(value: _, span: _):
+            return p
+        case ast.Pattern.bool_pat(value: _, span: _):
+            return p
+
+fn pattern_binds(p: ast.Pattern) -> List[Text]:
+    match p:
+        case ast.Pattern.variant_pat(path: _, fields: fields, span: _):
+            return fields.map(fn(f): f.bind).filter(fn(b): b != "_")
+        case ast.Pattern.int_pat(value: _, span: _):
+            return []
+        case ast.Pattern.text_pat(value: _, span: _):
+            return []
+        case ast.Pattern.bool_pat(value: _, span: _):
+            return []
+
+fn res_block(rx: resolve.Rx, sc: List[Text], stmts: List[ast.Stmt]) -> List[ast.Stmt]:
+    scope = sc
+    out: List[ast.Stmt] = []
+    for i in 0..<stmts.len():
+        s = implicit_let(scope: scope, stmts: stmts, i: i)
+        r = res_stmt(rx: rx, sc: scope, s: s)
+        match r.kind:
+            case ast.StmtKind.let_stmt(name: name, ty: _, value: _, mutable: _, implicit: _):
+                scope.push(name)
+            case ast.StmtKind.assign(name: _, value: _):
+                pass
+            case ast.StmtKind.if_stmt(arms: _, else_body: _):
+                pass
+            case ast.StmtKind.match_stmt(scrutinee: _, arms: _, else_body: _):
+                pass
+            case ast.StmtKind.for_stmt(var: _, ty: _, iter: _, body: _):
+                pass
+            case ast.StmtKind.while_stmt(test: _, bound: _, body: _):
+                pass
+            case ast.StmtKind.return_stmt(_):
+                pass
+            case ast.StmtKind.expr_stmt(_):
+                pass
+            case ast.StmtKind.fail_stmt(_):
+                pass
+            case ast.StmtKind.ignore_stmt(value: _, why: _):
+                pass
+            case ast.StmtKind.todo_stmt:
+                pass
+            case ast.StmtKind.debug_stmt(_):
+                pass
+            case ast.StmtKind.pass_stmt:
+                pass
+            case ast.StmtKind.break_stmt:
+                pass
+            case ast.StmtKind.continue_stmt:
+                pass
+        for n in ast.exported_of(r):
+            scope.push(n)
+        out.push(r)
+    return out
+
+fn implicit_let(scope: List[Text], stmts: List[ast.Stmt], i: Int) -> ast.Stmt:
+    why "`total = 0` with `total` unbound declares it; mutable only if assigned again later"
+    s = stmts.get(i).unwrap()
+    match s.kind:
+        case ast.StmtKind.assign(name, value):
+            if not scope.contains(name) and not name.contains("."):
+                k = ast.StmtKind.let_stmt(name: name, ty: none, value: value, mutable: assigned_after(name: name, stmts: stmts, start: i + 1), implicit: true)
+                return ast.Stmt(kind: k, span: s.span, end_line: s.end_line)
+            return s
+        case ast.StmtKind.let_stmt(name: name, ty: ty, value: value, mutable: _, implicit: implicit):
+            if implicit:
+                k = ast.StmtKind.let_stmt(name: name, ty: ty, value: value, mutable: assigned_after(name: name, stmts: stmts, start: i + 1), implicit: true)
+                return ast.Stmt(kind: k, span: s.span, end_line: s.end_line)
+            return s
+        case ast.StmtKind.if_stmt(arms: _, else_body: _):
+            return s
+        case ast.StmtKind.match_stmt(scrutinee: _, arms: _, else_body: _):
+            return s
+        case ast.StmtKind.for_stmt(var: _, ty: _, iter: _, body: _):
+            return s
+        case ast.StmtKind.while_stmt(test: _, bound: _, body: _):
+            return s
+        case ast.StmtKind.return_stmt(_):
+            return s
+        case ast.StmtKind.expr_stmt(_):
+            return s
+        case ast.StmtKind.fail_stmt(_):
+            return s
+        case ast.StmtKind.ignore_stmt(value: _, why: _):
+            return s
+        case ast.StmtKind.todo_stmt:
+            return s
+        case ast.StmtKind.debug_stmt(_):
+            return s
+        case ast.StmtKind.pass_stmt:
+            return s
+        case ast.StmtKind.break_stmt:
+            return s
+        case ast.StmtKind.continue_stmt:
+            return s
+
+fn res_opt_block(rx: resolve.Rx, sc: List[Text], b: Option[ast.Block]) -> Option[ast.Block]:
+    match b:
+        case some(x):
+            return some(ast.Block(body: res_block(rx: rx, sc: sc, stmts: x.body), span: x.span))
+        case none:
+            return none
+
+fn res_stmt(rx: resolve.Rx, sc: List[Text], s: ast.Stmt) -> ast.Stmt:
+    return ast.Stmt(kind: res_stmt_kind(rx: rx, sc: sc, k: s.kind), span: s.span, end_line: s.end_line)
+
+fn res_stmt_kind(rx: resolve.Rx, sc: List[Text], k: ast.StmtKind) -> ast.StmtKind:
+    match k:
+        case ast.StmtKind.let_stmt(name, ty, value, mutable, implicit):
+            return ast.StmtKind.let_stmt(name: name, ty: resolve.res_opt_type(rx: rx, t: ty), value: res_expr(rx: rx, sc: sc, e: value), mutable: mutable, implicit: implicit)
+        case ast.StmtKind.assign(name, value):
+            return ast.StmtKind.assign(name: name, value: res_expr(rx: rx, sc: sc, e: value))
+        case ast.StmtKind.if_stmt(arms, else_body):
+            ras = arms.map(fn(a): ast.IfArm(test: res_expr(rx: rx, sc: sc, e: a.test), body: res_block(rx: rx, sc: sc, stmts: a.body), span: a.span))
+            return ast.StmtKind.if_stmt(arms: ras, else_body: res_opt_block(rx: rx, sc: sc, b: else_body))
+        case ast.StmtKind.match_stmt(scrutinee, arms, else_body):
+            ras = arms.map(fn(a): res_arm(rx: rx, sc: sc, a: a))
+            return ast.StmtKind.match_stmt(scrutinee: res_expr(rx: rx, sc: sc, e: scrutinee), arms: ras, else_body: res_opt_block(rx: rx, sc: sc, b: else_body))
+        case ast.StmtKind.for_stmt(var: loop_var, ty: ty, iter: iter, body: body):
+            it = iter
+            match iter:
+                case ast.ForIter.over(e):
+                    it = ast.ForIter.over(res_expr(rx: rx, sc: sc, e: e))
+                case ast.ForIter.range(lo, hi, inclusive):
+                    it = ast.ForIter.range(lo: res_expr(rx: rx, sc: sc, e: lo), hi: res_expr(rx: rx, sc: sc, e: hi), inclusive: inclusive)
+            return ast.StmtKind.for_stmt(var: loop_var, ty: resolve.res_opt_type(rx: rx, t: ty), iter: it, body: res_block(rx: rx, sc: sc ++ [loop_var], stmts: body))
+        case ast.StmtKind.while_stmt(test: cond, bound: limit, body: body):
+            return ast.StmtKind.while_stmt(test: res_expr(rx: rx, sc: sc, e: cond), bound: res_expr(rx: rx, sc: sc, e: limit), body: res_block(rx: rx, sc: sc, stmts: body))
+        case ast.StmtKind.return_stmt(value):
+            match value:
+                case some(e):
+                    return ast.StmtKind.return_stmt(some(res_expr(rx: rx, sc: sc, e: e)))
+                case none:
+                    return k
+        case ast.StmtKind.expr_stmt(e):
+            return ast.StmtKind.expr_stmt(res_expr(rx: rx, sc: sc, e: e))
+        case ast.StmtKind.debug_stmt(e):
+            return ast.StmtKind.debug_stmt(res_expr(rx: rx, sc: sc, e: e))
+        case ast.StmtKind.ignore_stmt(value: value, why: reason):
+            return ast.StmtKind.ignore_stmt(value: res_expr(rx: rx, sc: sc, e: value), why: reason)
+        case ast.StmtKind.fail_stmt(_):
+            return k
+        case ast.StmtKind.todo_stmt:
+            return k
+        case ast.StmtKind.pass_stmt:
+            return k
+        case ast.StmtKind.break_stmt:
+            return k
+        case ast.StmtKind.continue_stmt:
+            return k
+
+fn res_arm(rx: resolve.Rx, sc: List[Text], a: ast.Arm) -> ast.Arm:
+    p = res_pattern(rx: rx, p: a.pattern)
+    return ast.Arm(pattern: p, body: res_block(rx: rx, sc: sc ++ pattern_binds(p), stmts: a.body), span: a.span)
+
+const mutating_methods: List[Text] = ["push", "append", "pop", "insert", "insert_at", "remove", "remove_at", "set", "add", "discard", "put", "delete", "__setitem", "set_at", "sort_in_place", "clear", "extend"]
+
+fn is_local_path(e: ast.Expr, name: Text) -> Bool:
+    match e.kind:
+        case ast.ExprKind.path(p):
+            return p.len() == 1 and p.get(0).unwrap() == name
+        case ast.ExprKind.int_lit(_):
+            return false
+        case ast.ExprKind.float_lit(_):
+            return false
+        case ast.ExprKind.text_lit(_):
+            return false
+        case ast.ExprKind.bool_lit(_):
+            return false
+        case ast.ExprKind.list_lit(_):
+            return false
+        case ast.ExprKind.map_lit(_):
+            return false
+        case ast.ExprKind.field(base: _, name: _):
+            return false
+        case ast.ExprKind.call(callee: _, args: _):
+            return false
+        case ast.ExprKind.binary(op: _, left: _, right: _):
+            return false
+        case ast.ExprKind.not_op(_):
+            return false
+        case ast.ExprKind.neg(_):
+            return false
+        case ast.ExprKind.try_op(_):
+            return false
+        case ast.ExprKind.paren(_):
+            return false
+        case ast.ExprKind.result_ref:
+            return false
+        case ast.ExprKind.old_val(_):
+            return false
+        case ast.ExprKind.closure(params: _, ret: _, effects: _, body: _):
+            return false
+        case ast.ExprKind.index(base: _, key: _):
+            return false
+        case ast.ExprKind.cond(test: _, then: _, other: _):
+            return false
+
+fn via_method(callee: ast.Expr, name: Text) -> Bool:
+    match callee.kind:
+        case ast.ExprKind.path(p):
+            return p.len() == 2 and p.get(0).unwrap() == name and mutating_methods.contains(p.get(1).unwrap())
+        case ast.ExprKind.int_lit(_):
+            return false
+        case ast.ExprKind.float_lit(_):
+            return false
+        case ast.ExprKind.text_lit(_):
+            return false
+        case ast.ExprKind.bool_lit(_):
+            return false
+        case ast.ExprKind.list_lit(_):
+            return false
+        case ast.ExprKind.map_lit(_):
+            return false
+        case ast.ExprKind.field(base: _, name: _):
+            return false
+        case ast.ExprKind.call(callee: _, args: _):
+            return false
+        case ast.ExprKind.binary(op: _, left: _, right: _):
+            return false
+        case ast.ExprKind.not_op(_):
+            return false
+        case ast.ExprKind.neg(_):
+            return false
+        case ast.ExprKind.try_op(_):
+            return false
+        case ast.ExprKind.paren(_):
+            return false
+        case ast.ExprKind.result_ref:
+            return false
+        case ast.ExprKind.old_val(_):
+            return false
+        case ast.ExprKind.closure(params: _, ret: _, effects: _, body: _):
+            return false
+        case ast.ExprKind.index(base: _, key: _):
+            return false
+        case ast.ExprKind.cond(test: _, then: _, other: _):
+            return false
+
+fn expr_mutates(name: Text, e: ast.Expr) -> Bool:
+    why "Is `name` modified through a call in this expression?"
+    match e.kind:
+        case ast.ExprKind.call(callee, args):
+            if via_method(callee: callee, name: name) or args.any(fn(a): a.is_mut and is_local_path(e: a.value, name: name)):
+                return true
+            return expr_mutates(name: name, e: callee) or args.any(fn(a): expr_mutates(name: name, e: a.value))
+        case ast.ExprKind.binary(op: _, left: l, right: r):
+            return expr_mutates(name: name, e: l) or expr_mutates(name: name, e: r)
+        case ast.ExprKind.index(base: l, key: r):
+            return expr_mutates(name: name, e: l) or expr_mutates(name: name, e: r)
+        case ast.ExprKind.cond(test: c, then: a, other: b):
+            return expr_mutates(name: name, e: c) or expr_mutates(name: name, e: a) or expr_mutates(name: name, e: b)
+        case ast.ExprKind.not_op(x):
+            return expr_mutates(name: name, e: x)
+        case ast.ExprKind.neg(x):
+            return expr_mutates(name: name, e: x)
+        case ast.ExprKind.try_op(x):
+            return expr_mutates(name: name, e: x)
+        case ast.ExprKind.paren(x):
+            return expr_mutates(name: name, e: x)
+        case ast.ExprKind.field(base: x, name: _):
+            return expr_mutates(name: name, e: x)
+        case ast.ExprKind.int_lit(_):
+            return false
+        case ast.ExprKind.float_lit(_):
+            return false
+        case ast.ExprKind.text_lit(_):
+            return false
+        case ast.ExprKind.bool_lit(_):
+            return false
+        case ast.ExprKind.list_lit(_):
+            return false
+        case ast.ExprKind.map_lit(_):
+            return false
+        case ast.ExprKind.path(_):
+            return false
+        case ast.ExprKind.result_ref:
+            return false
+        case ast.ExprKind.old_val(_):
+            return false
+        case ast.ExprKind.closure(params: _, ret: _, effects: _, body: _):
+            return false
+
+fn assigned_after(name: Text, stmts: List[ast.Stmt], start: Int) -> Bool:
+    for i in start..<stmts.len():
+        if stmt_assigns(name: name, s: stmts.get(i).unwrap()):
+            return true
+    return false
+
+fn opt_block_assigns(name: Text, b: Option[ast.Block]) -> Bool:
+    match b:
+        case some(x):
+            return assigned_after(name: name, stmts: x.body, start: 0)
+        case none:
+            return false
+
+fn stmt_assigns(name: Text, s: ast.Stmt) -> Bool:
+    why "Is `name` assigned (or modified through a call) by this statement?"
+    match s.kind:
+        case ast.StmtKind.assign(name: n, value: value):
+            return n == name or expr_mutates(name: name, e: value)
+        case ast.StmtKind.let_stmt(name: _, ty: _, value: value, mutable: _, implicit: _):
+            return expr_mutates(name: name, e: value)
+        case ast.StmtKind.if_stmt(arms, else_body):
+            return arms.any(fn(a): expr_mutates(name: name, e: a.test) or assigned_after(name: name, stmts: a.body, start: 0)) or opt_block_assigns(name: name, b: else_body)
+        case ast.StmtKind.match_stmt(scrutinee, arms, else_body):
+            return expr_mutates(name: name, e: scrutinee) or arms.any(fn(a): assigned_after(name: name, stmts: a.body, start: 0)) or opt_block_assigns(name: name, b: else_body)
+        case ast.StmtKind.for_stmt(var: _, ty: _, iter: _, body: body):
+            return assigned_after(name: name, stmts: body, start: 0)
+        case ast.StmtKind.while_stmt(test: _, bound: _, body: body):
+            return assigned_after(name: name, stmts: body, start: 0)
+        case ast.StmtKind.expr_stmt(e):
+            return expr_mutates(name: name, e: e)
+        case ast.StmtKind.return_stmt(value):
+            match value:
+                case some(e):
+                    return expr_mutates(name: name, e: e)
+                case none:
+                    return false
+        case ast.StmtKind.debug_stmt(e):
+            return expr_mutates(name: name, e: e)
+        case ast.StmtKind.ignore_stmt(value: value, why: _):
+            return expr_mutates(name: name, e: value)
+        case ast.StmtKind.fail_stmt(_):
+            return false
+        case ast.StmtKind.todo_stmt:
+            return false
+        case ast.StmtKind.pass_stmt:
+            return false
+        case ast.StmtKind.break_stmt:
+            return false
+        case ast.StmtKind.continue_stmt:
+            return false

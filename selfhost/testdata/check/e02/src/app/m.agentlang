@@ -1,0 +1,102 @@
+module app.m
+
+pub fn helper(a: Int) -> Int:
+    return a
+
+fn hidden(a: Int) -> Int:
+    return a
+
+pub fn use_private(a: Int) -> Int:
+    return app.n.secret(a) + app.n.visible(a)
+
+pub fn opaque_ctor() -> Int:
+    t = std.time.Instant(ms: 1)
+    return 0
+
+pub fn loose(xs):
+    total = 0
+    for x in xs:
+        total += x
+    return total
+
+pub fn loose2(a, b):
+    if a > b:
+        return a
+    else:
+        return b
+
+pub fn closures(xs: List[Int]) -> List[Int]:
+    ys = xs.map(fn(x): x * 2)
+    zs = ys.filter(fn(y): y > 2)
+    return zs
+
+pub fn infer_eff(p: Text) -> Bool:
+    return std.fs.exists(path: p)
+
+pub fn caller(p: Text) -> Bool:
+    return infer_eff(p)
+
+pub fn var_never(a: Int) -> Int:
+    var b = a
+    return b
+
+pub fn else_enum(s: app.n.Color) -> Int:
+    match s:
+        case app.n.Color.red:
+            return 1
+        case _:
+            return 2
+
+pub fn wrong_ret(a: Int) -> Text:
+    return a
+
+pub fn list_mixed() -> List[Int]:
+    return [1, "a"]
+
+pub fn map_lookup(m: Map[Text, Int]) -> Int:
+    return m["a"]
+
+pub fn opt_compare(xs: List[Int]) -> Bool:
+    return xs[0] == 1
+
+pub fn bad_call(a: Int) -> Int:
+    return a(1)
+
+pub fn unknown_fn(a: Int) -> Int:
+    return frobnicate(a)
+
+pub fn bad_index(a: Int) -> Int:
+    return a[0]
+
+pub fn neg_text(t: Text) -> Text:
+    return -t
+
+pub fn not_int(a: Int) -> Bool:
+    return not a
+
+pub fn cmp_mixed(a: Int, t: Text) -> Bool:
+    return a < t
+
+pub fn for_int(a: Int) -> Int:
+    for x in a:
+        return x
+    return 0
+
+pub fn while_text(t: Text) -> Int:
+    while t bound 10:
+        return 1
+    return 0
+
+pub fn break_out(a: Int) -> Int:
+    break
+    return a
+
+pub fn unreachable(a: Int) -> Int:
+    return a
+    a = 2
+
+pub fn record_bad() -> app.n.Pair:
+    return app.n.Pair(left: 1, rite: 2)
+
+pub fn record_missing() -> app.n.Pair:
+    return app.n.Pair(left: 1)

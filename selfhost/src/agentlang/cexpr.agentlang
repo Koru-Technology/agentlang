@@ -1,0 +1,572 @@
+module agentlang.cexpr
+
+fn opt_zonk(cx: ctx.Cx, t: Option[types.Ty]) -> Option[types.Ty]:
+    match t:
+        case some(x):
+            return some(cunify.zonk(cx: cx, t: x))
+        case none:
+            return none
+
+fn list_elem(t: Option[types.Ty]) -> Option[types.Ty]:
+    match t:
+        case some(x):
+            match x:
+                case types.Ty.list_t(el):
+                    return some(el)
+                case types.Ty.int_t:
+                    return none
+                case types.Ty.float_t:
+                    return none
+                case types.Ty.bool_t:
+                    return none
+                case types.Ty.text_t:
+                    return none
+                case types.Ty.bytes_t:
+                    return none
+                case types.Ty.unit_t:
+                    return none
+                case types.Ty.map_t(key: _, value: _):
+                    return none
+                case types.Ty.set_t(_):
+                    return none
+                case types.Ty.untrusted(_):
+                    return none
+                case types.Ty.named(path: _, args: _):
+                    return none
+                case types.Ty.fn_t(_):
+                    return none
+                case types.Ty.param(_):
+                    return none
+                case types.Ty.tvar(_):
+                    return none
+                case types.Ty.error_t:
+                    return none
+        case none:
+            return none
+
+fn map_parts(t: Option[types.Ty]) -> Option[List[types.Ty]]:
+    match t:
+        case some(x):
+            match x:
+                case types.Ty.map_t(key: k, value: v):
+                    return some([k, v])
+                case types.Ty.int_t:
+                    return none
+                case types.Ty.float_t:
+                    return none
+                case types.Ty.bool_t:
+                    return none
+                case types.Ty.text_t:
+                    return none
+                case types.Ty.bytes_t:
+                    return none
+                case types.Ty.unit_t:
+                    return none
+                case types.Ty.list_t(_):
+                    return none
+                case types.Ty.set_t(_):
+                    return none
+                case types.Ty.untrusted(_):
+                    return none
+                case types.Ty.named(path: _, args: _):
+                    return none
+                case types.Ty.fn_t(_):
+                    return none
+                case types.Ty.param(_):
+                    return none
+                case types.Ty.tvar(_):
+                    return none
+                case types.Ty.error_t:
+                    return none
+        case none:
+            return none
+
+fn elem_or_fresh(cx: mut ctx.Cx, t: Option[types.Ty]) -> types.Ty:
+    match t:
+        case some(x):
+            return x
+        case none:
+            return cunify.fresh(cx)
+
+fn expr(cx: mut ctx.Cx, e: ast.Expr, exp: Option[types.Ty]) -> types.Ty:
+    why "the type of an expression, checking it on the way; `exp` is what the context expects, if known"
+    exp_z = opt_zonk(cx, exp)
+    match e.kind:
+        case ast.ExprKind.int_lit(_):
+            return types.Ty.int_t
+        case ast.ExprKind.float_lit(_):
+            return types.Ty.float_t
+        case ast.ExprKind.text_lit(_):
+            return types.Ty.text_t
+        case ast.ExprKind.bool_lit(_):
+            return types.Ty.bool_t
+        case ast.ExprKind.list_lit(items):
+            elem = elem_or_fresh(cx, list_elem(exp_z))
+            for it in items:
+                ignore(value: cscope.check_expr(cx, it, elem), why: "the element type is unified with the list's")
+            return types.Ty.list_t(cunify.zonk(cx, elem))
+        case ast.ExprKind.map_lit(entries):
+            kv = map_parts(exp_z)
+            k = elem_or_fresh(cx, none)
+            v = elem_or_fresh(cx, none)
+            if kv.is_some():
+                k = kv.unwrap()[0].unwrap()
+                v = kv.unwrap()[1].unwrap()
+            for en in entries:
+                ignore(value: cscope.check_expr(cx, en.key, k), why: "unified with the key type")
+                ignore(value: cscope.check_expr(cx, en.value, v), why: "unified with the value type")
+            return types.Ty.map_t(cunify.zonk(cx, k), cunify.zonk(cx, v))
+        case ast.ExprKind.paren(x):
+            return expr(cx, x, exp)
+        case ast.ExprKind.path(segs):
+            return path_value(cx, segs, e.span, exp_z)
+        case ast.ExprKind.field(b, f):
+            return field_expr(cx, b, f, e.span)
+        case ast.ExprKind.call(callee, args):
+            return ccall.call(cx, callee, args, e.span, exp_z, e.id)
+        case ast.ExprKind.binary(op, l, r):
+            return cops.binary(cx, op, l, r, e.span, e.id)
+        case ast.ExprKind.index(b, i):
+            return ccall.index(cx, b, i, e.span, e.id)
+        case ast.ExprKind.cond(c, a, b):
+            ignore(value: cscope.check_expr(cx, c, types.Ty.bool_t), why: "a condition is Bool")
+            t = expr(cx, a, exp)
+            ignore(value: cscope.check_expr(cx, b, t), why: "both branches have one type")
+            return t
+        case ast.ExprKind.not_op(x):
+            ignore(value: cscope.check_expr(cx, x, types.Ty.bool_t), why: "`not` takes a Bool")
+            return types.Ty.bool_t
+        case ast.ExprKind.neg(x):
+            t = cunify.zonk(cx, expr(cx, x, none))
+            if not types.is_numeric(t) and t != types.Ty.error_t:
+                cscope.report(cx, diag.error("E-TYPE", e.span, "`-` needs Int or Float, found " + types.show(t)))
+                return types.Ty.error_t
+            return t
+        case ast.ExprKind.try_op(x):
+            return ccall.try_expr(cx, x, e.span, e.id)
+        case ast.ExprKind.result_ref:
+            if cx.mode != ctx.Mode.ensures_mode:
+                cscope.report(cx, diag.error("E-CONTRACT", e.span, "`result` is only available in `ensures` lines"))
+                return types.Ty.error_t
+            return cx.ret
+        case ast.ExprKind.old_val(x):
+            if cx.mode != ctx.Mode.ensures_mode:
+                cscope.report(cx, diag.error("E-CONTRACT", e.span, "`old(...)` is only available in `ensures` lines"))
+                return types.Ty.error_t
+            return expr(cx, x, exp)
+        case ast.ExprKind.closure(params, ret, effs, body):
+            return closure(cx, ClosureSrc(params: params, ret: ret, effs: effs, body: body), e.span, exp_z, e.id)
+
+fn field_expr(cx: mut ctx.Cx, b: ast.Expr, f: Text, at: diag.Span) -> types.Ty:
+    bt = expr(cx, b, none)
+    # `xs[i].name`: the field of the value inside an Option
+    match cunify.zonk(cx, bt):
+        case types.Ty.named(p, targs):
+            if p == types.option_path and len(targs) == 1 and b.id != 0:
+                inner = targs[0].unwrap()
+                match inner:
+                    case types.Ty.named(q, _):
+                        if cx.g.records.contains_key(q):
+                            cscope.force_unwrap(cx, b)
+                            return field_of(cx, inner, f, at)
+                    case _:
+                        pass
+        case _:
+            pass
+    return field_of(cx, bt, f, at)
+
+type ClosureSrc:
+    params: List[ast.ClosureParam]
+    ret: Option[ast.TypeExpr]
+    effs: Option[List[Text]]
+    body: ast.Expr
+
+fn fn_of(t: Option[types.Ty]) -> Option[types.FnTy]:
+    match t:
+        case some(x):
+            match x:
+                case types.Ty.fn_t(f):
+                    return some(f)
+                case _:
+                    return none
+        case none:
+            return none
+
+fn resolve_or_report(cx: mut ctx.Cx, te: ast.TypeExpr) -> types.Ty:
+    match globals.resolve_type(cx.g, te, cx.tparams, cx.evars):
+        case ok(t):
+            return t
+        case err(d):
+            cscope.report(cx, d)
+            return types.Ty.error_t
+
+fn closure(cx: mut ctx.Cx, src: ClosureSrc, at: diag.Span, exp: Option[types.Ty], id: Int) -> types.Ty:
+    expected = fn_of(exp)
+    eps: List[types.TyField] = []
+    match expected:
+        case some(f):
+            eps = f.params
+            if len(f.params) != len(src.params):
+                cscope.report(cx, diag.error("E-CLOSURE", at, "the function value here takes " + str(len(f.params)) + " parameter(s), the closure has " + str(len(src.params))))
+        case none:
+            pass
+    inferred = false
+    ps: List[types.TyField] = []
+    for i in 0..<len(src.params):
+        p = src.params[i].unwrap()
+        t = types.Ty.error_t
+        match p.ty:
+            case some(te):
+                t = resolve_or_report(cx, te)
+                match eps[i]:
+                    case some(ep):
+                        if not cunify.unify(cx, ep.ty, t):
+                            cscope.mismatch(cx, ep.ty, t, none, p.span)
+                    case none:
+                        pass
+            case none:
+                inferred = true
+                match eps[i]:
+                    case some(ep):
+                        t = ep.ty
+                    case none:
+                        t = cunify.fresh(cx)
+        ps.append(types.TyField(name: p.name, ty: t))
+    rt = types.Ty.error_t
+    match src.ret:
+        case some(te):
+            rt = resolve_or_report(cx, te)
+        case none:
+            inferred = true
+            match expected:
+                case some(f):
+                    rt = f.ret
+                case none:
+                    rt = cunify.fresh(cx)
+    declared_eff: Option[types.EffSet] = none
+    match src.effs:
+        case some(ex):
+            match globals.resolve_effects(ex, cx.evars, at):
+                case ok(x):
+                    declared_eff = some(x)
+                case err(d):
+                    cscope.report(cx, d)
+                    declared_eff = some(types.no_effects())
+        case none:
+            inferred = true
+    eff = closure_body(cx, src, ps, rt, declared_eff)
+    if inferred:
+        cs = cx.take_closures()
+        cs.append(ctx.ClosureSig(id: id, params: ps.map(fn(p): p.ty), ret: rt, effects: eff))
+        cx.set_closures(cs)
+    return types.Ty.fn_t(types.FnTy(params: ps, ret: rt, effects: eff))
+
+fn closure_body(cx: mut ctx.Cx, src: ClosureSrc, ps: List[types.TyField], rt: types.Ty, declared_eff: Option[types.EffSet]) -> types.EffSet:
+    why "check the body with the closure's own effects; returns the effects it has"
+    saved_decl = cx.declared
+    saved_all = cx.allow_all_effects
+    saved_used = cx.effects_used
+    cx.set_declared(declared_eff.unwrap_or(types.no_effects()))
+    cx.set_effects_used(types.no_effects())
+    cx.set_allow_all_effects(declared_eff.is_none())
+    cx.set_level(cx.level + 1)
+    cscope.push_scope(cx)
+    for i in 0..<len(src.params):
+        p = src.params[i].unwrap()
+        cscope.declare(cx, p.name, ps[i].unwrap().ty, false, "param", p.span)
+    ignore(value: cscope.check_expr(cx, src.body, rt), why: "the body has the return type")
+    cscope.pop_scope(cx)
+    cx.set_level(cx.level - 1)
+    used = cx.effects_used
+    cx.set_effects_used(saved_used)
+    cx.set_declared(saved_decl)
+    cx.set_allow_all_effects(saved_all)
+    return declared_eff.unwrap_or(used)
+
+fn tparam_map(tparams: List[Text], targs: List[types.Ty]) -> Map[Text, types.Ty]:
+    out: Map[Text, types.Ty] = {}
+    for i in 0..<std.int.min(len(tparams), len(targs)):
+        out[tparams[i].unwrap()] = targs[i].unwrap()
+    return out
+
+fn field_of(cx: mut ctx.Cx, t: types.Ty, f: Text, at: diag.Span) -> types.Ty:
+    tz = cunify.zonk(cx, t)
+    match tz:
+        case types.Ty.error_t:
+            return types.Ty.error_t
+        case types.Ty.named(p, targs):
+            match cx.g.records.get(p):
+                case some(r):
+                    for fd in r.fields:
+                        if fd.name == f:
+                            return cunify.subst_params(fd.ty, tparam_map(r.tparams, targs), {})
+                    names = r.fields.map(fn(x): x.name)
+                    near = diag.nearest(f, names, 2)
+                    d = diag.error("E-FIELD-UNKNOWN", at, "type " + p + " has no field `" + f + "`; fields are: " + names.join(", "))
+                    if not near.is_empty():
+                        d = diag.replace_fix(d, near[0].unwrap())
+                    cscope.report(cx, d)
+                    return types.Ty.error_t
+                case none:
+                    pass
+            if cx.g.enums.contains_key(p):
+                cscope.report(cx, diag.error("E-FIELD-UNKNOWN", at, p + " is an enum; use `match` to read variant fields"))
+                return types.Ty.error_t
+            cscope.report(cx, diag.error("E-FIELD-UNKNOWN", at, p + " has no fields"))
+            return types.Ty.error_t
+        case types.Ty.tvar(_):
+            r = cunify.fresh(cx)
+            pf = cx.take_pending_fields()
+            pf.append(ctx.PendingField(base: tz, field: f, result: r, span: at))
+            cx.set_pending_fields(pf)
+            return r
+        case _:
+            d = diag.error("E-FIELD-UNKNOWN", at, types.show(tz) + " has no field `" + f + "`")
+            match cops.method_hint(tz, f, "x"):
+                case some(h):
+                    d = diag.note(d, h)
+                case none:
+                    pass
+            cscope.report(cx, d)
+            return types.Ty.error_t
+
+fn qual_key(p: Text, mpath: Text) -> Int:
+    a = 0 if p.starts_with(mpath) else 1
+    b = 1 if p.starts_with("std.") else 0
+    return a * 1000000000 + b * 1000000 + len(p)
+
+fn unknown_name(cx: mut ctx.Cx, segs: List[Text], at: diag.Span):
+    full = segs.join(".")
+    if len(segs) == 1:
+        unknown_short(cx, full, at)
+        return
+    near = diag.nearest(full, globals.all_names(cx.g), 3)
+    d = diag.with_found(diag.error("E-NAME-UNKNOWN", at, "unknown name `" + full + "`"), full)
+    if not near.is_empty():
+        d = diag.note(diag.replace_fix(d, near[0].unwrap()), "did you mean: " + near.join(", "))
+    mp = segs.slice(0, len(segs) - 1).join(".")
+    if mp.starts_with("std.") or mp == "std":
+        d = diag.note(d, "list the API with `agentlang ask std " + mp + "`")
+    cscope.report(cx, d)
+
+fn unknown_short(cx: mut ctx.Cx, n: Text, at: diag.Span):
+    gone = cx.gone.filter(fn(g): g.name == n)
+    if not gone.is_empty():
+        line = gone.last().unwrap().line
+        cscope.report(cx, diag.error("E-NAME-UNKNOWN", at, "`" + n + "` has no value here: it is first assigned inside a block (line " + str(line) + ") that does not always run. Give it a value before that block"))
+        return
+    later = cx.later.filter(fn(l): l.name == n and l.line > at.line)
+    if not later.is_empty():
+        cscope.report(cx, diag.error("E-NAME-UNKNOWN", at, "`" + n + "` is used here before it has a value: it is assigned on line " + str(later[0].unwrap().line) + ", below this line. Put that line above this one"))
+        return
+    d = diag.with_found(diag.error("E-NAME-UNKNOWN", at, "unknown name `" + n + "`"), n)
+    match types.foreign_value_hint(n):
+        case some(h):
+            cscope.report(cx, diag.note(d, "`" + n + "` is not Agentlang; use " + h))
+            return
+        case none:
+            pass
+    mp = cx.mpath
+    quals = globals.all_names(cx.g).filter(fn(p): p.ends_with("." + n)).sort_by(fn(p): qual_key(p, mp))
+    if not quals.is_empty():
+        d = diag.replace_fix(diag.note(d, "there are no imports and no unqualified references: write the full path"), quals[0].unwrap())
+        if len(quals) > 1:
+            d = diag.note(d, "candidates: " + quals.slice(0, 4).join(", "))
+    else:
+        near = diag.nearest(n, cx.locals.map(fn(l): l.name), 2)
+        if not near.is_empty():
+            d = diag.replace_fix(d, near[0].unwrap())
+    cscope.report(cx, d)
+
+fn const_prefix(g: globals.Globals, segs: List[Text]) -> Option[Int]:
+    why "the length of the longest proper prefix of `segs` that names a constant"
+    k = len(segs) - 1
+    while k >= 1 bound 1000:
+        if g.consts.contains_key(segs.slice(0, k).join(".")):
+            return some(k)
+        k = k - 1
+    return none
+
+fn fields_from(cx: mut ctx.Cx, t: types.Ty, segs: List[Text], at: diag.Span) -> types.Ty:
+    out = t
+    for f in segs:
+        out = field_of(cx, out, f, at)
+    return out
+
+fn fn_value(inst: cunify.Inst) -> types.Ty:
+    return types.Ty.fn_t(types.FnTy(params: inst.params.map(fn(p): types.TyField(name: p.name, ty: p.ty)), ret: inst.ret, effects: inst.effects))
+
+fn path_value(cx: mut ctx.Cx, segs: List[Text], at: diag.Span, exp: Option[types.Ty]) -> types.Ty:
+    why "a path used as a value (not called)"
+    match cscope.lookup(cx, segs[0].unwrap()):
+        case some(idx):
+            return fields_from(cx, cscope.use_local(cx, idx), segs.slice(1, len(segs)), at)
+        case none:
+            pass
+    full = segs.join(".")
+    match cx.g.consts.get(full):
+        case some(c):
+            cscope.add_ref(cx, full)
+            return c.ty
+        case none:
+            pass
+    match cx.g.fns.get(full):
+        case some(fi):
+            cscope.add_ref(cx, full)
+            return fn_value(cunify.instantiate(cx, fi))
+        case none:
+            pass
+    if len(segs) >= 2:
+        ep = segs.slice(0, len(segs) - 1).join(".")
+        match cx.g.enums.get(ep):
+            case some(en):
+                return variant_value(cx, en, segs.last().unwrap(), at, exp)
+            case none:
+                pass
+    match const_prefix(cx.g, segs):
+        case some(k):
+            head = segs.slice(0, k).join(".")
+            cscope.add_ref(cx, head)
+            return fields_from(cx, cx.g.consts.get(head).unwrap().ty, segs.slice(k, len(segs)), at)
+        case none:
+            pass
+    if cx.g.records.contains_key(full) or cx.g.enums.contains_key(full):
+        cscope.report(cx, diag.error("E-TYPE-AS-VALUE", at, "`" + full + "` is a type, not a value; construct a record with " + full + "(field: value, ...)"))
+        return types.Ty.error_t
+    unknown_name(cx, segs, at)
+    return types.Ty.error_t
+
+fn no_variant(cx: mut ctx.Cx, en: globals.EnumInfo, vn: Text, at: diag.Span):
+    names = en.variants.map(fn(v): v.name)
+    near = diag.nearest(vn, names, 2)
+    d = diag.error("E-NAME-UNKNOWN", at, "enum " + en.path + " has no variant `" + vn + "`; variants are: " + names.join(", "))
+    if not near.is_empty():
+        d = diag.replace_fix(d, en.path + "." + near[0].unwrap())
+    cscope.report(cx, d)
+
+fn variant_value(cx: mut ctx.Cx, en: globals.EnumInfo, vn: Text, at: diag.Span, exp: Option[types.Ty]) -> types.Ty:
+    cscope.add_ref(cx, en.path)
+    for v in en.variants:
+        if v.name == vn:
+            if v.fields.is_empty():
+                t = types.Ty.named(en.path, cunify.fresh_list(cx, len(en.tparams)))
+                match exp:
+                    case some(x):
+                        ignore(value: cunify.unify(cx, x, t), why: "only guides the type arguments")
+                    case none:
+                        pass
+                return cunify.zonk(cx, t)
+            full = en.path + "." + vn
+            fs = v.fields.map(fn(f): f.name + ": " + types.show(f.ty)).join(", ")
+            cscope.report(cx, diag.error("E-VARIANT-ARGS", at, "variant `" + full + "` has fields; construct it with " + full + "(" + fs + ")"))
+            return types.Ty.error_t
+    no_variant(cx, en, vn, at)
+    return types.Ty.error_t
+
+fn param_text(p: globals.PInfo) -> Text:
+    return p.name + ": " + ("mut " if p.is_mut else "") + types.show(p.ty)
+
+fn param_pos(params: List[globals.PInfo], n: Text) -> Int:
+    return params.map(fn(p): p.name).index_of(n).unwrap_or(1000000000)
+
+fn find_param(params: List[globals.PInfo], n: Text) -> Option[globals.PInfo]:
+    for p in params:
+        if p.name == n:
+            return some(p)
+    return none
+
+fn name_args(cx: mut ctx.Cx, what: Text, params: List[globals.PInfo], args: List[ast.Arg]) -> Option[List[ast.Arg]]:
+    why "positional arguments take the parameters not named explicitly, in order; none when there are too many"
+    explicit = args.filter(fn(a): not a.name.is_empty()).map(fn(a): a.name)
+    free = params.filter(fn(p): not explicit.contains(p.name))
+    fi = 0
+    named: List[ast.Arg] = []
+    for a in args:
+        if a.name.is_empty():
+            if fi >= len(free):
+                cscope.report(cx, diag.error("E-ARG-COUNT", a.span, "too many arguments: " + what + " takes (" + params.map(fn(p): param_text(p)).join(", ") + ")"))
+                for x in args:
+                    ignore(value: expr(cx, x.value, none), why: "checked for their own errors")
+                return none
+            p = free[fi].unwrap()
+            fi = fi + 1
+            named.append(ast.Arg(name: p.name, value: a.value, is_mut: a.is_mut or p.is_mut, span: a.span))
+        else:
+            pm = a.is_mut
+            match find_param(params, a.name):
+                case some(p):
+                    pm = p.is_mut
+                case none:
+                    pm = a.is_mut
+            named.append(ast.Arg(name: a.name, value: a.value, is_mut: pm, span: a.span))
+    return some(named)
+
+fn check_mut_arg(cx: mut ctx.Cx, a: ast.Arg, immutable_msg: Text, bad_msg: Text):
+    match a.value.kind:
+        case ast.ExprKind.path(p):
+            if len(p) == 1:
+                match cscope.lookup(cx, p[0].unwrap()):
+                    case some(idx):
+                        l = cscope.local_at(cx, idx)
+                        if not l.mutable:
+                            cscope.report(cx, diag.replace_fix(diag.error("E-ASSIGN-IMMUTABLE", a.span, "`" + l.name + immutable_msg), "var"))
+                        if l.level < cx.level:
+                            cscope.report(cx, diag.error("E-CAPTURE-MUT", a.span, "a closure cannot mutate captured values"))
+                        cscope.mark_mutated(cx, idx)
+                    case none:
+                        pass
+                return
+        case _:
+            pass
+    cscope.report(cx, diag.error("E-MUT-ARG", a.span, bad_msg))
+
+fn is_text_lit(e: ast.Expr) -> Bool:
+    match e.kind:
+        case ast.ExprKind.text_lit(_):
+            return true
+        case _:
+            return false
+
+fn check_one_arg(cx: mut ctx.Cx, what: Text, p: globals.PInfo, a: ast.Arg, literal: List[Text]):
+    if a.is_mut:
+        check_mut_arg(cx, a, "` is not mutable; declare it with `var`", "a `mut` argument must be the name of a `var` local or a `mut` parameter")
+    if literal.contains(p.name) and not is_text_lit(a.value):
+        d = diag.error("E-TAINT-SINK", a.span, "`" + p.name + "` of " + what + " must be a text literal written in the source")
+        cscope.report(cx, diag.note(d, "dynamic text cannot reach this sink; build markup from std.html.escape / escape_untrusted / element / concat"))
+    vt = expr(cx, a.value, some(p.ty))
+    if not cunify.unify(cx, p.ty, vt):
+        cscope.mismatch(cx, p.ty, vt, some(a.value), a.value.span)
+
+fn check_args(cx: mut ctx.Cx, what: Text, params: List[globals.PInfo], args: List[ast.Arg], at: diag.Span, literal: List[Text]) -> Option[List[ast.Arg]]:
+    why "check arguments against parameters; the fully named list in parameter order when the source differs from it"
+    match name_args(cx, what, params, args):
+        case some(named):
+            ordered = named.sort_by(fn(a): param_pos(params, a.name))
+            changed = ordered.map(fn(a): a.name) != args.map(fn(a): a.name) or ordered.map(fn(a): a.is_mut) != args.map(fn(a): a.is_mut)
+            seen: Set[Text] = set.new()
+            for a in ordered:
+                if seen.contains(a.name):
+                    cscope.report(cx, diag.error("E-ARG-DUPLICATE", a.span, "argument `" + a.name + "` given twice"))
+                    continue
+                seen.add(a.name)
+                match find_param(params, a.name):
+                    case some(p):
+                        check_one_arg(cx, what, p, a, literal)
+                    case none:
+                        names = params.map(fn(p): p.name)
+                        near = diag.nearest(a.name, names, 1)
+                        d = diag.error("E-ARG-UNKNOWN", a.span, what + " has no parameter `" + a.name + "`; parameters are: " + names.join(", "))
+                        if not near.is_empty():
+                            d = diag.replace_fix(d, near[0].unwrap())
+                        cscope.report(cx, d)
+                        ignore(value: expr(cx, a.value, none), why: "checked for its own errors")
+            missing = params.filter(fn(p): not seen.contains(p.name)).map(fn(p): p.name + ": " + types.show(p.ty))
+            if not missing.is_empty():
+                cscope.report(cx, diag.note(diag.error("E-ARG-MISSING", at, what + " is missing argument(s): " + missing.join(", ")), "there are no default arguments"))
+            return some(ordered) if changed else none
+        case none:
+            return none
+
+fn record_call(cx: mut ctx.Cx, id: Int, callee: ast.Expr, args: List[ast.Arg], at: diag.Span):
+    if id != 0:
+        cscope.add_rewrite(cx, id, ast.synth(ast.ExprKind.call(callee, args), at))

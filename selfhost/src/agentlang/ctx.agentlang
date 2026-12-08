@@ -1,0 +1,299 @@
+module agentlang.ctx
+
+enum Mode:
+    body_mode
+    requires_mode
+    ensures_mode
+    example_mode
+    test_mode
+    invariant_mode
+
+type Local:
+    name: Text
+    ty: types.Ty
+    mutable: Bool
+    kind: Text
+    span: diag.Span
+    used: Bool
+    mutated: Bool
+    level: Int
+    decl_id: Int
+
+type NameLine:
+    name: Text
+    line: Int
+
+type Got:
+    name: Text
+    ty: types.Ty
+    span: diag.Span
+
+type Want:
+    names: List[Text]
+    got: List[Got]
+
+type PendingType:
+    id: Int
+    ty: types.Ty
+    span: diag.Span
+    name: Text
+
+type ClosureSig:
+    id: Int
+    params: List[types.Ty]
+    ret: types.Ty
+    effects: types.EffSet
+
+type ElseVariant:
+    path: Text
+    fields: List[Text]
+
+type PendingField:
+    base: types.Ty
+    field: Text
+    result: types.Ty
+    span: diag.Span
+
+type Cx:
+    g: globals.Globals
+    mpath: Text
+    file: Text
+    symbol: Text
+    diags: List[diag.Diag]
+    subst: List[Option[types.Ty]]
+    eff_bind: Map[Text, types.EffSet]
+    next_evar: Int
+    locals: List[Local]
+    scopes: List[Int]
+    later: List[NameLine]
+    gone: List[NameLine]
+    want: List[Want]
+    tparams: List[Text]
+    evars: List[Text]
+    declared: types.EffSet
+    allow_all_effects: Bool
+    ret: types.Ty
+    mode: Mode
+    level: Int
+    refs: Set[Text]
+    has_todo: Bool
+    has_debug: Bool
+    trust_points: List[Text]
+    errors: Int
+    errors_here: Int
+    effects_used: types.EffSet
+    rewrites: Map[Int, ast.Expr]
+    let_types: List[PendingType]
+    for_types: List[PendingType]
+    closures: List[ClosureSig]
+    var_to_let: Set[Int]
+    match_else: Map[Int, List[ElseVariant]]
+    ret_omitted: Bool
+    pending_fields: List[PendingField]
+    loop_depth: Int
+
+fn new_cx(g: globals.Globals, mpath: Text, file: Text, symbol: Text) -> Cx:
+    return Cx(g: g, mpath: mpath, file: file, symbol: symbol, diags: [], subst: [], eff_bind: {}, next_evar: 0, locals: [], scopes: [], later: [], gone: [], want: [], tparams: [], evars: [], declared: types.no_effects(), allow_all_effects: false, ret: types.Ty.unit_t, mode: body_mode, level: 0, refs: std.set.new(), has_todo: false, has_debug: false, trust_points: [], errors: 0, errors_here: 0, effects_used: types.no_effects(), rewrites: {}, let_types: [], for_types: [], closures: [], var_to_let: std.set.new(), match_else: {}, ret_omitted: false, pending_fields: [], loop_depth: 0)
+
+fn set_g(cx: mut Cx, v: globals.Globals):
+    cx = Cx(g: v, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_mpath(cx: mut Cx, v: Text):
+    cx = Cx(g: cx.g, mpath: v, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_file(cx: mut Cx, v: Text):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: v, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_symbol(cx: mut Cx, v: Text):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: v, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_diags(cx: mut Cx, v: List[diag.Diag]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: v, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_diags(cx: mut Cx) -> List[diag.Diag]:
+    v = cx.diags
+    set_diags(cx: mut cx, v: [])
+    return v
+
+fn set_subst(cx: mut Cx, v: List[Option[types.Ty]]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: v, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_subst(cx: mut Cx) -> List[Option[types.Ty]]:
+    v = cx.subst
+    set_subst(cx: mut cx, v: [])
+    return v
+
+fn set_eff_bind(cx: mut Cx, v: Map[Text, types.EffSet]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: v, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_eff_bind(cx: mut Cx) -> Map[Text, types.EffSet]:
+    v = cx.eff_bind
+    set_eff_bind(cx: mut cx, v: {})
+    return v
+
+fn set_next_evar(cx: mut Cx, v: Int):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: v, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_locals(cx: mut Cx, v: List[Local]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: v, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_locals(cx: mut Cx) -> List[Local]:
+    v = cx.locals
+    set_locals(cx: mut cx, v: [])
+    return v
+
+fn set_scopes(cx: mut Cx, v: List[Int]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: v, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_scopes(cx: mut Cx) -> List[Int]:
+    v = cx.scopes
+    set_scopes(cx: mut cx, v: [])
+    return v
+
+fn set_later(cx: mut Cx, v: List[NameLine]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: v, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_later(cx: mut Cx) -> List[NameLine]:
+    v = cx.later
+    set_later(cx: mut cx, v: [])
+    return v
+
+fn set_gone(cx: mut Cx, v: List[NameLine]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: v, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_gone(cx: mut Cx) -> List[NameLine]:
+    v = cx.gone
+    set_gone(cx: mut cx, v: [])
+    return v
+
+fn set_want(cx: mut Cx, v: List[Want]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: v, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_want(cx: mut Cx) -> List[Want]:
+    v = cx.want
+    set_want(cx: mut cx, v: [])
+    return v
+
+fn set_tparams(cx: mut Cx, v: List[Text]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: v, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_tparams(cx: mut Cx) -> List[Text]:
+    v = cx.tparams
+    set_tparams(cx: mut cx, v: [])
+    return v
+
+fn set_evars(cx: mut Cx, v: List[Text]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: v, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_evars(cx: mut Cx) -> List[Text]:
+    v = cx.evars
+    set_evars(cx: mut cx, v: [])
+    return v
+
+fn set_declared(cx: mut Cx, v: types.EffSet):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: v, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_allow_all_effects(cx: mut Cx, v: Bool):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: v, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_ret(cx: mut Cx, v: types.Ty):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: v, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_mode(cx: mut Cx, v: Mode):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: v, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_level(cx: mut Cx, v: Int):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: v, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_refs(cx: mut Cx, v: Set[Text]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: v, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_refs(cx: mut Cx) -> Set[Text]:
+    v = cx.refs
+    set_refs(cx: mut cx, v: std.set.new())
+    return v
+
+fn set_has_todo(cx: mut Cx, v: Bool):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: v, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_has_debug(cx: mut Cx, v: Bool):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: v, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_trust_points(cx: mut Cx, v: List[Text]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: v, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_trust_points(cx: mut Cx) -> List[Text]:
+    v = cx.trust_points
+    set_trust_points(cx: mut cx, v: [])
+    return v
+
+fn set_errors(cx: mut Cx, v: Int):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: v, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_errors_here(cx: mut Cx, v: Int):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: v, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_effects_used(cx: mut Cx, v: types.EffSet):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: v, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_rewrites(cx: mut Cx, v: Map[Int, ast.Expr]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: v, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_rewrites(cx: mut Cx) -> Map[Int, ast.Expr]:
+    v = cx.rewrites
+    set_rewrites(cx: mut cx, v: {})
+    return v
+
+fn set_let_types(cx: mut Cx, v: List[PendingType]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: v, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_let_types(cx: mut Cx) -> List[PendingType]:
+    v = cx.let_types
+    set_let_types(cx: mut cx, v: [])
+    return v
+
+fn set_for_types(cx: mut Cx, v: List[PendingType]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: v, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_for_types(cx: mut Cx) -> List[PendingType]:
+    v = cx.for_types
+    set_for_types(cx: mut cx, v: [])
+    return v
+
+fn set_closures(cx: mut Cx, v: List[ClosureSig]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: v, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_closures(cx: mut Cx) -> List[ClosureSig]:
+    v = cx.closures
+    set_closures(cx: mut cx, v: [])
+    return v
+
+fn set_var_to_let(cx: mut Cx, v: Set[Int]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: v, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_var_to_let(cx: mut Cx) -> Set[Int]:
+    v = cx.var_to_let
+    set_var_to_let(cx: mut cx, v: std.set.new())
+    return v
+
+fn set_match_else(cx: mut Cx, v: Map[Int, List[ElseVariant]]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: v, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn take_match_else(cx: mut Cx) -> Map[Int, List[ElseVariant]]:
+    v = cx.match_else
+    set_match_else(cx: mut cx, v: {})
+    return v
+
+fn set_ret_omitted(cx: mut Cx, v: Bool):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: v, pending_fields: cx.pending_fields, loop_depth: cx.loop_depth)
+
+fn set_pending_fields(cx: mut Cx, v: List[PendingField]):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: v, loop_depth: cx.loop_depth)
+
+fn take_pending_fields(cx: mut Cx) -> List[PendingField]:
+    v = cx.pending_fields
+    set_pending_fields(cx: mut cx, v: [])
+    return v
+
+fn set_loop_depth(cx: mut Cx, v: Int):
+    cx = Cx(g: cx.g, mpath: cx.mpath, file: cx.file, symbol: cx.symbol, diags: cx.diags, subst: cx.subst, eff_bind: cx.eff_bind, next_evar: cx.next_evar, locals: cx.locals, scopes: cx.scopes, later: cx.later, gone: cx.gone, want: cx.want, tparams: cx.tparams, evars: cx.evars, declared: cx.declared, allow_all_effects: cx.allow_all_effects, ret: cx.ret, mode: cx.mode, level: cx.level, refs: cx.refs, has_todo: cx.has_todo, has_debug: cx.has_debug, trust_points: cx.trust_points, errors: cx.errors, errors_here: cx.errors_here, effects_used: cx.effects_used, rewrites: cx.rewrites, let_types: cx.let_types, for_types: cx.for_types, closures: cx.closures, var_to_let: cx.var_to_let, match_else: cx.match_else, ret_omitted: cx.ret_omitted, pending_fields: cx.pending_fields, loop_depth: v)

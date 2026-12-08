@@ -12,7 +12,7 @@ use crate::ast::*;
 use crate::project;
 use serde_json::{json, Value as J};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn item_name(it: &Item) -> String {
     match it {
@@ -111,7 +111,22 @@ pub fn cmd(root: &Path, args: &[String]) -> (J, i32) {
         "add" => {
             let fi = match proj.files.iter().position(|f| f.module.as_ref().map(|m| m.path == target).unwrap_or(false)) {
                 Some(i) => i,
-                None => return (json!({"error": format!("no module `{}`", target)}), 1),
+                None => {
+                    // a new dotted module: its file is created with the items
+                    let made = match create_new_modules(root, &Some(target.to_string()), "") {
+                        Ok(m) if !m.is_empty() => m,
+                        _ => return (json!({"error": format!("no module `{}`", target)}), 1),
+                    };
+                    let rel = made[0].strip_prefix(root).unwrap_or(&made[0]).to_string_lossy().to_string();
+                    let text = format!("module {}\n\n{}\n", target, stdin_text().trim_end());
+                    return match write_checked(root, &rel, &text) {
+                        Ok(()) => (json!({"edited": rel, "created": true, "check": check_summary(root)}), 0),
+                        Err(e) => {
+                            let _ = std::fs::remove_file(&made[0]);
+                            (e, 1)
+                        }
+                    };
+                }
             };
             let new = stdin_text();
             let mut text = proj.files[fi].text.trim_end().to_string();
@@ -151,7 +166,42 @@ pub struct PutResult {
 /// name exists is replaced where it lives; a new item goes to the module named by the nearest
 /// `module X` line above it on stdin (or MODULE, or the module of the item before it, or the only
 /// module). Nothing is written unless every changed file still parses.
+/// A `module a.b.c` line (or module argument) naming a module that has no file yet creates it:
+/// src/a/b/c.agentlang with only its `module` line. The files made are removed if the put fails.
+fn create_new_modules(root: &Path, module_arg: &Option<String>, input: &str) -> Result<Vec<PathBuf>, String> {
+    let mut wanted: Vec<String> = input.split('\n').filter_map(|l| l.strip_prefix("module ")).map(|r| r.trim().to_string()).collect();
+    wanted.extend(module_arg.iter().cloned());
+    let mut made = vec![];
+    for mp in wanted {
+        let valid = mp.contains('.') && mp.split('.').all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'));
+        if !valid || mp == "std" || mp.starts_with("std.") {
+            continue;
+        }
+        let path = root.join("src").join(format!("{}.agentlang", mp.replace('.', "/")));
+        if path.exists() {
+            continue;
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
+        }
+        std::fs::write(&path, format!("module {}\n", mp)).map_err(|e| format!("cannot create {}: {}", path.display(), e))?;
+        made.push(path);
+    }
+    Ok(made)
+}
+
 pub fn put(root: &Path, module_arg: Option<String>, input: &str) -> Result<PutResult, String> {
+    let made = create_new_modules(root, &module_arg, input)?;
+    let r = put_into(root, module_arg, input);
+    if r.is_err() {
+        for p in &made {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    r
+}
+
+fn put_into(root: &Path, module_arg: Option<String>, input: &str) -> Result<PutResult, String> {
     let mut proj = project::load(root).map_err(|d| d.message)?;
     let hints = place_hints(&proj, input);
     // `example CALL == ?` asks for the result: it is stored as `CALL == CALL` (always true) and

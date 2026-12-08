@@ -1,0 +1,10 @@
+module app.main
+
+fn deep(n: Int) -> Int:
+    if n == 0:
+        return 0
+    return 1 + deep(n - 1)
+
+pub fn main():
+    print(str(deep(2000)))
+    print(str(deep(5000)))

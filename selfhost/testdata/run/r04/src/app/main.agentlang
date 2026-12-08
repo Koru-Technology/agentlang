@@ -1,0 +1,12 @@
+module app.main
+
+pub type Range:
+    lo: Int
+    hi: Int
+    invariant lo <= hi
+
+pub fn main():
+    r = Range(lo: 1, hi: 2)
+    print(str(r.lo))
+    bad = Range(lo: 5, hi: 2)
+    print(str(bad.lo))

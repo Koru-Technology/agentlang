@@ -1,0 +1,431 @@
+module agentlang.pitem
+
+fn foreign_line_start(w: Text) -> Option[parser.Name]:
+    why "constructs from other languages at the start of a line, with the targeted message (text = what was found, in the name; the message in a note)"
+    m = ""
+    found = ""
+    if w == "function" or w == "func":
+        found = "function keyword from another language"
+        m = "functions start with `fn` (or `pub fn`): `pub fn name(x: Int) -> Int:`"
+    elif w == "class" or w == "struct" or w == "interface":
+        found = "class/struct definition"
+        m = "records are `pub type Name:` with one `field: Type` line each; sum types are `pub enum Name:`"
+    elif w == "import" or w == "from" or w == "use" or w == "require" or w == "include":
+        found = "import statement"
+        m = "there are no imports: functions in your module are called by name, std functions as `std.list.len(xs)` or as methods (`xs.len()`)"
+    elif w == "println" or w == "console" or w == "printf" or w == "puts":
+        found = "print call"
+        m = "printing is print(text) (effect log); for debugging use debug(value: x)"
+    elif w == "switch":
+        found = "`switch`"
+        m = "use `match expr:` with `case Pattern:` arms"
+    elif w == "try" or w == "catch" or w == "except" or w == "finally" or w == "raise" or w == "throw":
+        found = "exception syntax"
+        m = "there are no exceptions: return std.result.Result values (ok(v) / err(e)) and propagate with `?`; unrecoverable: fail(why: \"...\")"
+    elif w == "loop" or w == "goto":
+        found = "`loop`/`goto`"
+        m = "there is no break/continue: put the loop in a helper function and `return` early, or loop with `while cond:`"
+    elif w == "end" or w == "endif" or w == "fi" or w == "done" or w == "endfor" or w == "endwhile":
+        found = "block terminator"
+        m = "blocks end where the indentation returns to the outer level; there are no `end` lines"
+    elif w == "then" or w == "do" or w == "begin":
+        found = "old block syntax"
+        m = "blocks open with `:` at the end of the line, e.g. `if c:`, `for x in xs:`"
+    elif w == "assert":
+        found = "assert"
+        m = "use `example` lines on the function or `expect` inside a `test` block; runtime checks are `requires`/`ensures` or fail(why: \"...\")"
+    elif w == "with" or w == "yield" or w == "async" or w == "await" or w == "global" or w == "nonlocal":
+        found = "unsupported construct"
+        m = "not part of Agentlang"
+    if m == "":
+        return none
+    return some(parser.Name(text: found ++ "\n" ++ m, span: diag.no_span()))
+
+fn foreign_diag(w: Text, at: diag.Span) -> Option[diag.Diag]:
+    match foreign_line_start(w):
+        case some(n):
+            parts = n.text.split("\n")
+            return some(diag.with_found(d: diag.error(code: "E-FOREIGN-SYNTAX", at: at, message: parts.get(1).unwrap_or("")), text: parts.get(0).unwrap_or("")))
+        case none:
+            return none
+
+fn parse_item(p: mut parser.P) -> Result[ast.Item, diag.Diag]:
+    start = parser.here(p)
+    public = false
+    if parser.is_word(p: p, w: "pub"):
+        parser.skip(p: mut p)
+        public = true
+    w = parser.word_at(p: p, n: 0)
+    if w == "":
+        return err(parser.err_expected(p: p, what: "an item: fn, type, enum, const, test or property"))
+    if w == "fn" or w == "def":
+        return ok(ast.Item.fn_item(parse_fn(p: mut p, public: public, start: start)?))
+    if w == "type":
+        return ok(ast.Item.type_item(parse_type_decl(p: mut p, public: public, start: start)?))
+    if w == "enum":
+        return ok(ast.Item.enum_item(parse_enum(p: mut p, public: public, start: start)?))
+    if w == "const":
+        return ok(ast.Item.const_item(parse_const(p: mut p, public: public, start: start)?))
+    if (w == "test" or w == "property") and not public:
+        return ok(ast.Item.test_item(parse_test(p: mut p, is_property: w == "property", start: start)?))
+    if w == "let" or w == "var":
+        return err(diag.error(code: "E-SYNTAX", at: parser.here(p), message: "no module-level variables: only `const name: T = literal` is allowed at the top level"))
+    match foreign_diag(w: w, at: parser.here(p)):
+        case some(d):
+            return err(d)
+        case none:
+            return err(parser.err_expected(p: p, what: "an item: fn, type, enum, const, test or property"))
+
+type Header:
+    why: Option[Text]
+    allows: List[ast.Allow]
+    effects: List[Text]
+    effects_inferred: Bool
+    effects_span: diag.Span
+    requires: List[ast.ExprLine]
+    ensures: List[ast.ExprLine]
+    examples: List[ast.ExprLine]
+    begin_line: Int
+
+fn header_line(p: mut parser.P, h: mut Header) -> Result[Bool, diag.Diag]:
+    why "one header line (why, allow, effects, requires, ensures, example); false when the body starts"
+    sp = parser.here(p)
+    w = parser.word_at(p: p, n: 0)
+    if w == "why" and not parser.is_sym_at(p: p, n: 1, s: "="):
+        parser.skip(p: mut p)
+        doc = parser.text_lit(p: mut p, what: "a text literal after `why`")?
+        h = Header(why: some(doc), allows: h.allows, effects: h.effects, effects_inferred: h.effects_inferred, effects_span: h.effects_span, requires: h.requires, ensures: h.ensures, examples: h.examples, begin_line: h.begin_line)
+    elif w == "allow":
+        parser.skip(p: mut p)
+        rule = parser.dotted(p: mut p, what: "a rule name such as limit.nesting or contract")?
+        ignore(value: parser.expect_word(p: mut p, w: "why")?, why: "only the error matters")
+        reason = parser.text_lit(p: mut p, what: "a reason text")?
+        allows = h.allows ++ [ast.Allow(rule: rule.text, why: reason, span: rule.span)]
+        h = Header(why: h.why, allows: allows, effects: h.effects, effects_inferred: h.effects_inferred, effects_span: h.effects_span, requires: h.requires, ensures: h.ensures, examples: h.examples, begin_line: h.begin_line)
+    elif w == "effects":
+        parser.skip(p: mut p)
+        effs = parse_effects(p: mut p)?
+        h = Header(why: h.why, allows: h.allows, effects: effs, effects_inferred: false, effects_span: sp, requires: h.requires, ensures: h.ensures, examples: h.examples, begin_line: h.begin_line)
+    elif w == "requires":
+        parser.skip(p: mut p)
+        e = pexpr.parse_expr(p: mut p)?
+        h = Header(why: h.why, allows: h.allows, effects: h.effects, effects_inferred: h.effects_inferred, effects_span: h.effects_span, requires: h.requires ++ [ast.ExprLine(value: e, span: sp)], ensures: h.ensures, examples: h.examples, begin_line: h.begin_line)
+    elif w == "ensures":
+        parser.skip(p: mut p)
+        parser.set_ensures(p: mut p, on: true)
+        r = pexpr.parse_expr(p: mut p)
+        parser.set_ensures(p: mut p, on: false)
+        e = r?
+        h = Header(why: h.why, allows: h.allows, effects: h.effects, effects_inferred: h.effects_inferred, effects_span: h.effects_span, requires: h.requires, ensures: h.ensures ++ [ast.ExprLine(value: e, span: sp)], examples: h.examples, begin_line: h.begin_line)
+    elif w == "example":
+        parser.skip(p: mut p)
+        e = pexpr.parse_expr(p: mut p)?
+        h = Header(why: h.why, allows: h.allows, effects: h.effects, effects_inferred: h.effects_inferred, effects_span: h.effects_span, requires: h.requires, ensures: h.ensures, examples: h.examples ++ [ast.ExprLine(value: e, span: sp)], begin_line: h.begin_line)
+    else:
+        return ok(false)
+    h = Header(why: h.why, allows: h.allows, effects: h.effects, effects_inferred: h.effects_inferred, effects_span: h.effects_span, requires: h.requires, ensures: h.ensures, examples: h.examples, begin_line: parser.last_line(p))
+    parser.end_line(p: mut p)?
+    return ok(true)
+
+fn parse_fn(p: mut parser.P, public: Bool, start: diag.Span) -> Result[ast.FnDecl, diag.Diag]:
+    parser.skip(p: mut p)
+    name = parser.plain_ident(p: mut p, what: "function name")?
+    tparams = parser.parse_tparams(p: mut p)?
+    parser.skip_legacy_id(p: mut p)
+    params = parse_params(p: mut p)?
+    ret = ast.TypeExpr.named(path: "Unit", args: [], span: start)
+    ret_omitted = true
+    if parser.is_sym(p: p, s: "->"):
+        parser.skip(p: mut p)
+        ret = pexpr.parse_type(p: mut p)?
+        ret_omitted = false
+    h = Header(why: none, allows: [], effects: [], effects_inferred: true, effects_span: start, requires: [], ensures: [], examples: [], begin_line: start.line)
+    if parser.is_word(p: p, w: "effects"):
+        esp = parser.here(p)
+        parser.skip(p: mut p)
+        effs = parse_effects(p: mut p)?
+        h = Header(why: h.why, allows: h.allows, effects: effs, effects_inferred: false, effects_span: esp, requires: h.requires, ensures: h.ensures, examples: h.examples, begin_line: h.begin_line)
+    parser.open_block(p: mut p, what: "`fn " ++ name.text ++ "`")?
+    parser.skip_newlines(p: mut p)
+    sp = parser.here(p)
+    match parser.peek(p):
+        case lexer.Tok.text_lit(doc):
+            t1 = parser.peek_at(p: p, n: 1)
+            if t1 == lexer.Tok.newline or t1 == lexer.Tok.dedent:
+                parser.skip(p: mut p)
+                h = Header(why: some(doc), allows: h.allows, effects: h.effects, effects_inferred: h.effects_inferred, effects_span: h.effects_span, requires: h.requires, ensures: h.ensures, examples: h.examples, begin_line: sp.line)
+                parser.end_line(p: mut p)?
+        case lexer.Tok.ident(_):
+            pass
+        case lexer.Tok.int_lit(_):
+            pass
+        case lexer.Tok.float_lit(_):
+            pass
+        case lexer.Tok.fstr(_):
+            pass
+        case lexer.Tok.sym(_):
+            pass
+        case lexer.Tok.newline:
+            pass
+        case lexer.Tok.indent:
+            pass
+        case lexer.Tok.dedent:
+            pass
+        case lexer.Tok.eof:
+            pass
+    more = true
+    while more bound 100000000:
+        parser.skip_newlines(p: mut p)
+        more = header_line(p: mut p, h: mut h)?
+    body = pstmt.parse_stmts(p: mut p)?
+    end_line = parser.last_line(p).max(h.begin_line)
+    parser.close_block(p: mut p)
+    return ok(ast.FnDecl(public: public, name: name.text, tparams: tparams, params: params, ret: ret, ret_omitted: ret_omitted, why: h.why, allows: h.allows, effects: h.effects, effects_inferred: h.effects_inferred, effects_span: h.effects_span, requires: h.requires, ensures: h.ensures, examples: h.examples, body: body, span: start, begin_line: h.begin_line, end_line: end_line))
+
+fn parse_params(p: mut parser.P) -> Result[List[ast.Param], diag.Diag]:
+    ignore(value: parser.expect_sym(p: mut p, s: "(")?, why: "only the error matters")
+    ps: List[ast.Param] = []
+    if parser.is_sym(p: p, s: ")"):
+        parser.skip(p: mut p)
+        return ok(ps)
+    done = false
+    while not done bound 100000000:
+        sp = parser.here(p)
+        if parser.is_word(p: p, w: "mut"):
+            return err(diag.error(code: "E-SYNTAX", at: sp, message: "`mut` goes before the type: `target: mut List[Int]`"))
+        name = parser.plain_ident(p: mut p, what: "parameter name")?
+        if not parser.is_sym(p: p, s: ":"):
+            return err(parser.err_expected(p: p, what: "`: Type` after parameter `" ++ name.text ++ "` (parameters always state their type)"))
+        parser.skip(p: mut p)
+        is_mut = false
+        if parser.is_word(p: p, w: "mut"):
+            parser.skip(p: mut p)
+            is_mut = true
+        ty = pexpr.parse_type(p: mut p)?
+        if parser.is_sym(p: p, s: "="):
+            return err(diag.error(code: "E-SYNTAX", at: parser.here(p), message: "there are no default arguments"))
+        ps.push(ast.Param(name: name.text, ty: ty, is_mut: is_mut, span: sp))
+        if parser.is_sym(p: p, s: ","):
+            parser.skip(p: mut p)
+            if parser.is_sym(p: p, s: ")"):
+                parser.skip(p: mut p)
+                done = true
+        else:
+            ignore(value: parser.expect_sym(p: mut p, s: ")")?, why: "only the error matters")
+            done = true
+    return ok(ps)
+
+fn parse_effects(p: mut parser.P) -> Result[List[Text], diag.Diag]:
+    why "`{a, b}` or a bare list `a, b` (to the end of the line)."
+    items: List[Text] = []
+    braced = parser.is_sym(p: p, s: "{")
+    if braced:
+        parser.skip(p: mut p)
+        if parser.is_sym(p: p, s: "}"):
+            parser.skip(p: mut p)
+            return ok(items)
+    more = true
+    while more bound 100000000:
+        n = parser.dotted(p: mut p, what: "an effect label such as fs.read or log")?
+        items.push(n.text)
+        more = parser.is_sym(p: p, s: ",")
+        if more:
+            parser.skip(p: mut p)
+    if braced:
+        ignore(value: parser.expect_sym(p: mut p, s: "}")?, why: "only the error matters")
+    return ok(items)
+
+fn parse_fields_paren(p: mut parser.P, what: Text, trailing_comma: Bool) -> Result[List[ast.Field], diag.Diag]:
+    why "fields inside parentheses, after the `(`: `x: Int, y: Int)`"
+    fields: List[ast.Field] = []
+    done = false
+    while not done bound 100000000:
+        sp = parser.here(p)
+        fname = parser.ident(p: mut p, what: what)?
+        ignore(value: parser.expect_sym(p: mut p, s: ":")?, why: "only the error matters")
+        ty = pexpr.parse_type(p: mut p)?
+        fields.push(ast.Field(name: fname.text, ty: ty, span: sp))
+        if parser.is_sym(p: p, s: ","):
+            parser.skip(p: mut p)
+            if not trailing_comma or not parser.is_sym(p: p, s: ")"):
+                continue
+        ignore(value: parser.expect_sym(p: mut p, s: ")")?, why: "only the error matters")
+        done = true
+    return ok(fields)
+
+fn parse_type_decl(p: mut parser.P, public: Bool, start: diag.Span) -> Result[ast.TypeDecl, diag.Diag]:
+    ignore(value: parser.expect_word(p: mut p, w: "type")?, why: "only the error matters")
+    name = parser.plain_ident(p: mut p, what: "type name")?
+    tparams = parser.parse_tparams(p: mut p)?
+    parser.skip_legacy_id(p: mut p)
+    if parser.is_sym(p: p, s: "("):
+        parser.skip(p: mut p)
+        fields = parse_fields_paren(p: mut p, what: "field name", trailing_comma: true)?
+        end_line = parser.last_line(p)
+        parser.end_line(p: mut p)?
+        return ok(ast.TypeDecl(public: public, name: name.text, tparams: tparams, why: none, fields: fields, invariants: [], span: start, end_line: end_line))
+    parser.open_block(p: mut p, what: "`type " ++ name.text ++ "`")?
+    why_text: Option[Text] = none
+    body_fields: List[ast.Field] = []
+    invariants: List[ast.ExprLine] = []
+    parser.skip_newlines(p: mut p)
+    while not parser.at_block_end(p) bound 100000000:
+        sp = parser.here(p)
+        if parser.is_word(p: p, w: "why") and not parser.is_sym_at(p: p, n: 1, s: ":"):
+            parser.skip(p: mut p)
+            why_text = some(parser.text_lit(p: mut p, what: "reason text")?)
+        elif parser.is_word(p: p, w: "invariant"):
+            parser.skip(p: mut p)
+            e = pexpr.parse_expr(p: mut p)?
+            invariants.push(ast.ExprLine(value: e, span: sp))
+        else:
+            fname = parser.ident(p: mut p, what: "field name")?
+            ignore(value: parser.expect_sym(p: mut p, s: ":")?, why: "only the error matters")
+            ty = pexpr.parse_type(p: mut p)?
+            body_fields.push(ast.Field(name: fname.text, ty: ty, span: sp))
+        parser.end_line(p: mut p)?
+        parser.skip_newlines(p: mut p)
+    end = parser.last_line(p)
+    parser.close_block(p: mut p)
+    return ok(ast.TypeDecl(public: public, name: name.text, tparams: tparams, why: why_text, fields: body_fields, invariants: invariants, span: start, end_line: end))
+
+fn parse_variant(p: mut parser.P) -> Result[ast.Variant, diag.Diag]:
+    sp = parser.here(p)
+    vname = parser.plain_ident(p: mut p, what: "variant name")?
+    fields: List[ast.Field] = []
+    if parser.is_sym(p: p, s: "("):
+        parser.skip(p: mut p)
+        fields = parse_fields_paren(p: mut p, what: "variant field name", trailing_comma: false)?
+    return ok(ast.Variant(name: vname.text, fields: fields, span: sp))
+
+fn parse_enum(p: mut parser.P, public: Bool, start: diag.Span) -> Result[ast.EnumDecl, diag.Diag]:
+    ignore(value: parser.expect_word(p: mut p, w: "enum")?, why: "only the error matters")
+    name = parser.plain_ident(p: mut p, what: "enum name")?
+    tparams = parser.parse_tparams(p: mut p)?
+    parser.skip_legacy_id(p: mut p)
+    variants: List[ast.Variant] = []
+    if parser.is_sym(p: p, s: ":") and parser.peek_at(p: p, n: 1) != lexer.Tok.newline:
+        parser.skip(p: mut p)
+        more = true
+        while more bound 100000000:
+            variants.push(parse_variant(p: mut p)?)
+            more = parser.is_sym(p: p, s: "|")
+            if more:
+                parser.skip(p: mut p)
+        end_line = parser.last_line(p)
+        parser.end_line(p: mut p)?
+        return ok(ast.EnumDecl(public: public, name: name.text, tparams: tparams, why: none, variants: variants, span: start, end_line: end_line))
+    parser.open_block(p: mut p, what: "`enum " ++ name.text ++ "`")?
+    why_text: Option[Text] = none
+    parser.skip_newlines(p: mut p)
+    while not parser.at_block_end(p) bound 100000000:
+        is_text = false
+        match parser.peek_at(p: p, n: 1):
+            case lexer.Tok.text_lit(_):
+                is_text = true
+            case lexer.Tok.ident(_):
+                pass
+            case lexer.Tok.int_lit(_):
+                pass
+            case lexer.Tok.float_lit(_):
+                pass
+            case lexer.Tok.fstr(_):
+                pass
+            case lexer.Tok.sym(_):
+                pass
+            case lexer.Tok.newline:
+                pass
+            case lexer.Tok.indent:
+                pass
+            case lexer.Tok.dedent:
+                pass
+            case lexer.Tok.eof:
+                pass
+        if parser.is_word(p: p, w: "why") and is_text:
+            parser.skip(p: mut p)
+            why_text = some(parser.text_lit(p: mut p, what: "reason text")?)
+        else:
+            variants.push(parse_variant(p: mut p)?)
+        parser.end_line(p: mut p)?
+        parser.skip_newlines(p: mut p)
+    end = parser.last_line(p)
+    parser.close_block(p: mut p)
+    return ok(ast.EnumDecl(public: public, name: name.text, tparams: tparams, why: why_text, variants: variants, span: start, end_line: end))
+
+fn parse_const(p: mut parser.P, public: Bool, start: diag.Span) -> Result[ast.ConstDecl, diag.Diag]:
+    ignore(value: parser.expect_word(p: mut p, w: "const")?, why: "only the error matters")
+    name = parser.plain_ident(p: mut p, what: "constant name")?
+    parser.skip_legacy_id(p: mut p)
+    if not parser.is_sym(p: p, s: ":"):
+        return err(parser.err_expected(p: p, what: "`: Type` (constants state their type: `const fee: Int = 499`)"))
+    parser.skip(p: mut p)
+    ty = pexpr.parse_type(p: mut p)?
+    ignore(value: parser.expect_sym(p: mut p, s: "=")?, why: "only the error matters")
+    value = pexpr.parse_expr(p: mut p)?
+    parser.end_line(p: mut p)?
+    return ok(ast.ConstDecl(public: public, name: name.text, ty: ty, value: value, span: start))
+
+fn parse_test(p: mut parser.P, is_property: Bool, start: diag.Span) -> Result[ast.TestDecl, diag.Diag]:
+    parser.skip(p: mut p)
+    name = parser.text_lit(p: mut p, what: "a test name in double quotes")?
+    parser.skip_legacy_id(p: mut p)
+    parser.open_block(p: mut p, what: "property" if is_property else "test")?
+    cover_lines: List[ast.TextLine] = []
+    foralls: List[ast.Forall] = []
+    lines: List[ast.TestLine] = []
+    parser.skip_newlines(p: mut p)
+    while not parser.at_block_end(p) bound 100000000:
+        sp = parser.here(p)
+        if parser.is_word(p: p, w: "covers"):
+            parser.skip(p: mut p)
+            c = parser.dotted(p: mut p, what: "the covered function's name")?
+            cover_lines.push(ast.TextLine(value: c.text, span: sp))
+        elif parser.is_word(p: p, w: "forall"):
+            if not is_property:
+                return err(diag.error(code: "E-SYNTAX", at: sp, message: "`forall` is only allowed in a `property` block"))
+            parser.skip(p: mut p)
+            n = parser.plain_ident(p: mut p, what: "variable name")?
+            ignore(value: parser.expect_sym(p: mut p, s: ":")?, why: "only the error matters")
+            t = pexpr.parse_type(p: mut p)?
+            foralls.push(ast.Forall(name: n.text, ty: t, span: sp))
+        elif parser.is_word(p: p, w: "let"):
+            parser.skip(p: mut p)
+            n = parser.plain_ident(p: mut p, what: "binding name")?
+            ty: Option[ast.TypeExpr] = none
+            if parser.is_sym(p: p, s: ":"):
+                parser.skip(p: mut p)
+                ty = some(pexpr.parse_type(p: mut p)?)
+            ignore(value: parser.expect_sym(p: mut p, s: "=")?, why: "only the error matters")
+            value = pexpr.parse_expr(p: mut p)?
+            lines.push(ast.TestLine.let_line(name: n.text, ty: ty, value: value, span: sp))
+        elif parser.is_word(p: p, w: "expect") or parser.is_word(p: p, w: "assert"):
+            parser.skip(p: mut p)
+            e = pexpr.parse_expr(p: mut p)?
+            lines.push(ast.TestLine.expect_line(e: e, span: sp))
+        else:
+            return err(parser.err_expected(p: p, what: "a test line: covers, forall, let or expect"))
+        parser.end_line(p: mut p)?
+        parser.skip_newlines(p: mut p)
+    end = parser.last_line(p)
+    parser.close_block(p: mut p)
+    return ok(ast.TestDecl(is_property: is_property, name: name, covers: cover_lines, foralls: foralls, lines: lines, span: start, end_line: end))
+
+type Sig:
+    tparams: List[Text]
+    params: List[ast.Param]
+    ret: ast.TypeExpr
+
+fn parse_sig_text(src: Text) -> Result[Sig, diag.Diag]:
+    why "A std function header fragment: `[T, e] (xs: List[T]) -> Int`"
+    toks = lexer.lex(src)?
+    p = parser.new_parser(toks: toks, first_id: 1)
+    tps = parser.parse_tparams(p: mut p)?
+    params = parse_params(p: mut p)?
+    ignore(value: parser.expect_sym(p: mut p, s: "->")?, why: "only the error matters")
+    ret = pexpr.parse_type(p: mut p)?
+    return ok(Sig(tparams: tps, params: params, ret: ret))
+
+fn parse_effects_text(src: Text) -> Result[List[Text], diag.Diag]:
+    toks = lexer.lex(src)?
+    p = parser.new_parser(toks: toks, first_id: 1)
+    return parse_effects(p: mut p)

@@ -5,9 +5,13 @@ edition = "2021"
 description = "Reference checker and interpreter for Agentlang, an LLM-native programming language"
 
 [dependencies]
+agentlang_rt = { path = "runtime" }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "0.8"
 
 [profile.release]
 opt-level = 3
 debug = false
+
+[workspace]
+members = ["runtime"]

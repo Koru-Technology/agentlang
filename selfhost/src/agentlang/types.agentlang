@@ -1,0 +1,340 @@
+module agentlang.types
+
+type EffSet:
+    why "Effect labels and effect variables (rigid ones are the function's `e`; flexible ones start with `'`)"
+    labels: Set[Text]
+    vars: Set[Text]
+
+type TyField:
+    name: Text
+    ty: Ty
+
+type FnTy:
+    params: List[TyField]
+    ret: Ty
+    effects: EffSet
+
+enum Ty:
+    int_t
+    float_t
+    bool_t
+    text_t
+    bytes_t
+    unit_t
+    list_t(elem: Ty)
+    map_t(key: Ty, value: Ty)
+    set_t(elem: Ty)
+    untrusted(inner: Ty)
+    named(path: Text, args: List[Ty])
+    fn_t(f: FnTy)
+    param(name: Text)
+    tvar(id: Int)
+    error_t
+
+const option_path: Text = "std.option.Option"
+
+const result_path: Text = "std.result.Result"
+
+const effect_labels: List[Text] = ["fs.read", "fs.write", "fs.delete", "net.out", "net.in", "proc", "clock", "random", "env", "log", "db.read", "db.write", "ffi"]
+
+const primitives: List[Text] = ["Int", "Float", "Bool", "Text", "Bytes", "Unit"]
+
+fn no_effects() -> EffSet:
+    return EffSet(labels: std.set.new(), vars: std.set.new())
+
+fn eff_is_empty(e: EffSet) -> Bool:
+    return e.labels.len() == 0 and e.vars.len() == 0
+
+fn eff_union(a: EffSet, b: EffSet) -> EffSet:
+    return EffSet(labels: a.labels.union(b.labels), vars: a.vars.union(b.vars))
+
+fn eff_show(e: EffSet) -> Text:
+    return "{" ++ (e.labels.to_list() ++ e.vars.to_list()).join(", ") ++ "}"
+
+fn option_of(t: Ty) -> Ty:
+    return named(path: option_path, args: [t])
+
+fn result_of(t: Ty, e: Ty) -> Ty:
+    return named(path: result_path, args: [t, e])
+
+fn show(t: Ty) -> Text:
+    match t:
+        case int_t:
+            return "Int"
+        case float_t:
+            return "Float"
+        case bool_t:
+            return "Bool"
+        case text_t:
+            return "Text"
+        case bytes_t:
+            return "Bytes"
+        case unit_t:
+            return "Unit"
+        case list_t(x):
+            return "List[" ++ show(x) ++ "]"
+        case map_t(key: k, value: v):
+            return "Map[" ++ show(k) ++ ", " ++ show(v) ++ "]"
+        case set_t(x):
+            return "Set[" ++ show(x) ++ "]"
+        case untrusted(x):
+            return "Untrusted[" ++ show(x) ++ "]"
+        case named(path: p, args: args):
+            if args.is_empty():
+                return p
+            return p ++ "[" ++ args.map(fn(a): show(a)).join(", ") ++ "]"
+        case fn_t(f):
+            ps = f.params.map(fn(p): p.name ++ ": " ++ show(p.ty)).join(", ")
+            return "fn(" ++ ps ++ ") -> " ++ show(f.ret) ++ " effects " ++ eff_show(f.effects)
+        case param(p):
+            return p
+        case tvar(_):
+            return "_"
+        case error_t:
+            return "?"
+
+fn has_error(t: Ty) -> Bool:
+    match t:
+        case error_t:
+            return true
+        case list_t(x):
+            return has_error(x)
+        case set_t(x):
+            return has_error(x)
+        case untrusted(x):
+            return has_error(x)
+        case map_t(key: k, value: v):
+            return has_error(k) or has_error(v)
+        case named(path: _, args: args):
+            return args.any(fn(a): has_error(a))
+        case fn_t(f):
+            return has_error(f.ret) or f.params.any(fn(p): has_error(p.ty))
+        case int_t:
+            return false
+        case float_t:
+            return false
+        case bool_t:
+            return false
+        case text_t:
+            return false
+        case bytes_t:
+            return false
+        case unit_t:
+            return false
+        case param(_):
+            return false
+        case tvar(_):
+            return false
+
+fn has_fn(t: Ty) -> Bool:
+    match t:
+        case fn_t(_):
+            return true
+        case list_t(x):
+            return has_fn(x)
+        case set_t(x):
+            return has_fn(x)
+        case untrusted(x):
+            return has_fn(x)
+        case map_t(key: k, value: v):
+            return has_fn(k) or has_fn(v)
+        case named(path: _, args: args):
+            return args.any(fn(a): has_fn(a))
+        case int_t:
+            return false
+        case float_t:
+            return false
+        case bool_t:
+            return false
+        case text_t:
+            return false
+        case bytes_t:
+            return false
+        case unit_t:
+            return false
+        case param(_):
+            return false
+        case tvar(_):
+            return false
+        case error_t:
+            return false
+
+fn is_numeric(t: Ty) -> Bool:
+    return t == int_t or t == float_t
+
+fn is_var(t: Ty) -> Bool:
+    match t:
+        case tvar(_):
+            return true
+        case int_t:
+            return false
+        case float_t:
+            return false
+        case bool_t:
+            return false
+        case text_t:
+            return false
+        case bytes_t:
+            return false
+        case unit_t:
+            return false
+        case list_t(_):
+            return false
+        case map_t(key: _, value: _):
+            return false
+        case set_t(_):
+            return false
+        case untrusted(_):
+            return false
+        case named(path: _, args: _):
+            return false
+        case fn_t(_):
+            return false
+        case param(_):
+            return false
+        case error_t:
+            return false
+
+fn is_named(t: Ty, path: Text) -> Bool:
+    match t:
+        case named(path: p, args: _):
+            return p == path
+        case int_t:
+            return false
+        case float_t:
+            return false
+        case bool_t:
+            return false
+        case text_t:
+            return false
+        case bytes_t:
+            return false
+        case unit_t:
+            return false
+        case list_t(_):
+            return false
+        case map_t(key: _, value: _):
+            return false
+        case set_t(_):
+            return false
+        case untrusted(_):
+            return false
+        case fn_t(_):
+            return false
+        case param(_):
+            return false
+        case tvar(_):
+            return false
+        case error_t:
+            return false
+
+fn named_args(t: Ty) -> List[Ty]:
+    match t:
+        case named(path: _, args: args):
+            return args
+        case int_t:
+            return []
+        case float_t:
+            return []
+        case bool_t:
+            return []
+        case text_t:
+            return []
+        case bytes_t:
+            return []
+        case unit_t:
+            return []
+        case list_t(_):
+            return []
+        case map_t(key: _, value: _):
+            return []
+        case set_t(_):
+            return []
+        case untrusted(_):
+            return []
+        case fn_t(_):
+            return []
+        case param(_):
+            return []
+        case tvar(_):
+            return []
+        case error_t:
+            return []
+
+fn foreign_type_hint(name: Text) -> Option[Text]:
+    why "Foreign type names with the Agentlang spelling."
+    if ["int", "i32", "i64", "u32", "u64", "usize", "isize", "Integer", "long", "number"].contains(name):
+        return some("Int")
+    if ["float", "f32", "f64", "double", "Double", "Number"].contains(name):
+        return some("Float")
+    if ["bool", "boolean", "Boolean"].contains(name):
+        return some("Bool")
+    if ["str", "string", "String", "&str", "char", "Char"].contains(name):
+        return some("Text")
+    if ["Vec", "list", "Array", "array", "ArrayList", "Sequence"].contains(name):
+        return some("List[T]")
+    if ["dict", "HashMap", "Dict", "BTreeMap", "Record", "object", "Object"].contains(name):
+        return some("Map[K, V]")
+    if ["set", "HashSet", "BTreeSet"].contains(name):
+        return some("Set[T]")
+    if ["Option", "Optional", "Maybe"].contains(name):
+        return some("std.option.Option[T]")
+    if ["Result", "Either"].contains(name):
+        return some("std.result.Result[T, E]")
+    if ["None", "void", "()", "NoneType", "null", "Void"].contains(name):
+        return some("Unit")
+    return none
+
+fn foreign_value_hint(name: Text) -> Option[Text]:
+    why "Foreign value names (functions/constants) with the Agentlang spelling."
+    if ["None", "null", "nil", "undefined", "Nothing"].contains(name):
+        return some("std.option.Option.none (there is no null)")
+    if name == "Some":
+        return some("std.option.Option.some(value: x)")
+    if name == "Ok":
+        return some("std.result.Result.ok(value: x)")
+    if name == "Err":
+        return some("std.result.Result.err(error: e)")
+    if ["True", "TRUE"].contains(name):
+        return some("true")
+    if ["False", "FALSE"].contains(name):
+        return some("false")
+    if ["len", "length", "size", "count"].contains(name):
+        return some("std.list.len(xs: xs) or std.text.len(text: t) or std.map.len(m: m)")
+    if ["print", "println", "printf", "console"].contains(name):
+        return some("std.io.print(text: t) (needs effects {log}) or debug(value: x) in dev")
+    if ["str", "to_string", "toString", "String"].contains(name):
+        return some("std.int.to_text(value: n) or std.float.to_text(value: f)")
+    if ["int", "parseInt", "parse"].contains(name):
+        return some("std.text.parse_int(text: t) -> std.result.Result[Int, std.text.ParseError]")
+    if ["float", "parseFloat"].contains(name):
+        return some("std.text.parse_float(text: t) or std.int.to_float(value: n)")
+    if name == "range":
+        return some("a range in a for loop: for i: Int in 0..<n do")
+    if ["sorted", "sort"].contains(name):
+        return some("std.list.sort(xs: xs) or std.list.sort_by(xs: xs, key: f)")
+    if name == "sum":
+        return some("std.list.sum_int(xs: xs) or std.list.sum_float(xs: xs)")
+    if ["min", "max"].contains(name):
+        return some("std.int.min(a: x, b: y) / std.list.min_int(xs: xs) (returns Option)")
+    if name == "abs":
+        return some("std.int.abs(value: n) or std.float.abs(value: f)")
+    if ["append", "push"].contains(name):
+        return some("std.list.push(target: mut xs, value: v)")
+    if ["map", "filter", "reduce", "fold"].contains(name):
+        return some("std.list.map / std.list.filter / std.list.fold with fn(x: T) -> U effects {} return ... end fn")
+    if ["self", "this"].contains(name):
+        return some("there are no methods or objects: pass the value as a named parameter")
+    if name == "new":
+        return some("construct records with their full name: app.mod.Point(x: 1.0, y: 2.0)")
+    if name == "join":
+        return some("std.text.join(parts: xs, sep: \",\")")
+    if name == "split":
+        return some("std.text.split(text: t, sep: \",\")")
+    if name == "enumerate":
+        return some("std.list.enumerate(xs: xs) -> List[std.list.Indexed[T]] with fields index and value")
+    if name == "zip":
+        return some("a for loop over 0..<n with std.list.get")
+    if ["isinstance", "type", "typeof"].contains(name):
+        return some("there is no reflection: use an enum and `match`")
+    return none

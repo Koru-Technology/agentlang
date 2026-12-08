@@ -1,0 +1,168 @@
+module agentlang.main
+
+fn read_file(path: Text) -> Result[Text, Text]:
+    effects {fs.read}
+    match path.read_text():
+        case ok(t):
+            return ok(t.trust_unchecked("source files are read to be compiled"))
+        case err(_):
+            return err("cannot read " ++ path)
+
+fn cmd_tokens(args: List[Text]) -> Result[Int, Text]:
+    effects {fs.read, log}
+    src = read_file(args.get(0).unwrap_or(""))?
+    match lexer.lex(src):
+        case ok(toks):
+            for t in toks:
+                (t.span.line.to_text() ++ ":" ++ t.span.col.to_text() ++ " " ++ lexer.describe(t.tok)).print()
+            return ok(0)
+        case err(d):
+            (d.code ++ " " ++ d.message).print()
+            return ok(1)
+
+fn diag_line(d: diag.Diag) -> Text:
+    return d.code ++ " " ++ d.span.line.to_text() ++ ":" ++ d.span.col.to_text() ++ " " ++ d.message
+
+fn cmd_parse(args: List[Text]) -> Result[Int, Text]:
+    effects {fs.read, log}
+    path = args.get(0).unwrap_or("")
+    src = read_file(path)?
+    match lexer.lex(src):
+        case ok(toks):
+            parsed = parser.parse_module(toks: toks, file: path, first_id: 1)
+            for d in parsed.diags:
+                diag_line(d).print()
+            match parsed.module:
+                case some(m):
+                    t = printer.module_text(m)
+                    t.slice(from: 0, to: t.len() - 1).print()
+                case none:
+                    pass
+            return ok(0)
+        case err(d):
+            diag_line(d).print()
+            return ok(1)
+
+fn cmd_resolve(args: List[Text]) -> Int:
+    effects {fs.read, log}
+    proj = project.load(args.get(0).unwrap_or("."))
+    for d in proj.diags:
+        (d.code ++ " " ++ d.file ++ " " ++ d.span.line.to_text() ++ ":" ++ d.span.col.to_text() ++ " " ++ d.message).print()
+    mods = project.modules(proj)
+    std_mods = project.std_modules(proj.next_id)
+    names = resolve.build_names(project: mods, std_mods: std_mods.modules)
+    for m in mods:
+        t = printer.module_text(resolve.resolve_module(m: m, n: names))
+        t.slice(from: 0, to: t.len() - 1).print()
+    return 0
+
+pub fn main():
+    effects {env, fs.read, fs.write, log, proc}
+    args: List[Text] = []
+    for a in std.env.args():
+        args.push(a.trust_unchecked("command-line arguments name files and commands"))
+    cmd = args.get(0).unwrap_or("")
+    rest = args.slice(from: 1, to: args.len())
+    code = 0
+    if cmd == "tokens":
+        match cmd_tokens(rest):
+            case ok(c):
+                code = c
+            case err(e):
+                ("error: " ++ e).print()
+                code = 2
+    elif cmd == "parse":
+        match cmd_parse(rest):
+            case ok(c):
+                code = c
+            case err(e):
+                ("error: " ++ e).print()
+                code = 2
+    elif cmd == "resolve":
+        code = cmd_resolve(rest)
+    elif cmd == "check":
+        code = cmd_check(rest)
+    elif cmd == "build":
+        match cmd_build(rest):
+            case ok(c):
+                code = c
+            case err(e):
+                ("error: " ++ e).print()
+                code = 2
+    else:
+        "usage: agentlang tokens|parse FILE | resolve DIR".print()
+        code = 2
+    code.exit()
+
+fn cmd_check(args: List[Text]) -> Int:
+    effects {fs.read, log}
+    a = driver.analyze(args.get(0).unwrap_or("."))
+    for d in a.diags:
+        (d.code + " " + d.file + " " + d.span.line.to_text() + ":" + d.span.col.to_text() + " [" + d.symbol + "] " + d.message).print()
+        for n in d.notes:
+            ("  note: " + n).print()
+    fx = a.out.elab.fn_effects
+    for p in fx.keys().sort():
+        ("effects " + p + " {" + fx.get(p).unwrap_or([]).join(", ") + "}").print()
+    for m in project.modules(a.project):
+        t = printer.module_text(m)
+        t.slice(0, len(t) - 1).print()
+    if driver.blocking(a):
+        return 1
+    return 0
+
+fn crate_name(name: Text) -> Text:
+    why "a Cargo package name: letters, digits and `_`"
+    out = ""
+    for ch in name.chars():
+        if ch.is_alnum() or ch == "_":
+            out = out + ch
+        else:
+            out = out + "_"
+    if out == "":
+        return "program"
+    return out
+
+fn cargo_toml(name: Text, runtime: Text) -> Text:
+    return "[package]\nname = \"" + name + "\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nagentlang_rt = { path = \"" + runtime + "\" }\n\n[profile.release]\nopt-level = 3\n\n[workspace]\n"
+
+fn write_file(path: Text, text: Text) -> Result[Unit, Text]:
+    effects {fs.write}
+    match path.write_text(text):
+        case ok(_):
+            return ok(unit())
+        case err(_):
+            return err("cannot write " + path)
+
+fn unit():
+    pass
+
+fn cmd_build(args: List[Text]) -> Result[Int, Text]:
+    why "build DIR OUT RUNTIME: compile the project in DIR to a Rust crate in OUT on the runtime crate at RUNTIME, then run cargo"
+    effects {fs.read, fs.write, log, proc}
+    root = args.get(0).unwrap_or(".")
+    out_dir = args.get(1).unwrap_or("build")
+    runtime = args.get(2).unwrap_or("runtime")
+    a = driver.analyze(root)
+    if driver.blocking(a):
+        for d in a.diags.filter(fn(d): d.is_error and citem.is_blocking(d.code)).slice(0, 10):
+            (d.code + " " + d.file + " " + d.span.line.to_text() + ":" + d.span.col.to_text() + " " + d.message).print()
+        return ok(1)
+    man = project.load_manifest(root).unwrap_or(project.Manifest(name: "program", grants: []))
+    src = emit.program(project.modules(a.project), a.g, man.grants)?
+    match (out_dir + "/src").make_dir():
+        case ok(_):
+            pass
+        case err(_):
+            return err("cannot create " + out_dir + "/src")
+    name = crate_name(man.name)
+    write_file(out_dir + "/Cargo.toml", cargo_toml(name, runtime))?
+    write_file(out_dir + "/src/main.rs", src)?
+    match "cargo".run(["build", "--release", "--quiet", "--manifest-path", out_dir + "/Cargo.toml"]):
+        case ok(code):
+            if code != 0:
+                return ok(code)
+        case err(_):
+            return err("cannot run cargo")
+    (out_dir + "/target/release/" + name).print()
+    return ok(0)

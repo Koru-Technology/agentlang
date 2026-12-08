@@ -1,0 +1,675 @@
+module agentlang.pstmt
+
+type Assigned:
+    found: Bool
+    op: Option[ast.BinOp]
+
+type PairKind:
+    first: Text
+    second: Text
+    var: Text
+    iter: ast.Expr
+
+fn stmt(kind: ast.StmtKind, at: diag.Span, end_line: Int) -> ast.Stmt:
+    return ast.Stmt(kind: kind, span: at, end_line: end_line)
+
+fn is_simple_start(w: Text) -> Bool:
+    return not ["if", "elif", "else", "match", "case", "for", "while"].contains(w)
+
+fn parse_stmts(p: mut parser.P) -> Result[List[ast.Stmt], diag.Diag]:
+    why "Statements until the end of the current indented block (the Dedent is not consumed)."
+    out: List[ast.Stmt] = []
+    parser.skip_newlines(p: mut p)
+    while not parser.at_block_end(p) bound 100000000:
+        if parser.peek(p) == lexer.Tok.indent:
+            return err(diag.error(code: "E-INDENT", at: parser.here(p), message: "unexpected indentation: this line is indented further than the block it is in"))
+        w = parser.word_at(p: p, n: 0)
+        if w == "elif" or w == "else" or w == "case":
+            return err(diag.error(code: "E-SYNTAX", at: parser.here(p), message: "`" ++ w ++ "` here does not continue an `if`/`match` at the same indentation"))
+        out.push(parse_stmt(p: mut p)?)
+        parser.skip_newlines(p: mut p)
+    return ok(out)
+
+fn parse_block(p: mut parser.P, what: Text) -> Result[List[ast.Stmt], diag.Diag]:
+    why "`:` then an indented block, or a single simple statement on the same line."
+    if parser.is_sym(p: p, s: ":") and parser.peek_at(p: p, n: 1) != lexer.Tok.newline:
+        parser.skip(p: mut p)
+        if parser.is_ident_at(p: p, n: 0) and not is_simple_start(parser.word_at(p: p, n: 0)):
+            return err(parser.err_expected(p: p, what: "a simple statement (a nested block goes on its own indented lines)"))
+        s = parse_stmt(p: mut p)?
+        return ok([s])
+    parser.open_block(p: mut p, what: what)?
+    b = parse_stmts(p: mut p)?
+    parser.close_block(p: mut p)
+    return ok(b)
+
+fn used_as_name(p: parser.P) -> Bool:
+    why "a local that happens to be called `done`, `end`, `loop`... is fine"
+    for t in ["=", "(", ".", "[", "+=", "-=", "*=", ","]:
+        if parser.is_sym_at(p: p, n: 1, s: t):
+            return true
+    return parser.is_sym_at(p: p, n: 1, s: ":") and parser.peek_at(p: p, n: 2) != lexer.Tok.newline
+
+fn parse_stmt(p: mut parser.P) -> Result[ast.Stmt, diag.Diag]:
+    sp = parser.here(p)
+    w = parser.word_at(p: p, n: 0)
+    match pitem.foreign_diag(w: w, at: sp):
+        case some(d):
+            if not used_as_name(p):
+                return err(d)
+        case none:
+            pass
+    if w == "let" or w == "var" or w == "const":
+        return parse_let(p: mut p, w: w, sp: sp)
+    if w == "fn" or w == "def":
+        return err(diag.note(d: diag.error(code: "E-SYNTAX", at: sp, message: "functions are declared at the top level of the module, not inside another function"), text: "for a function value use a closure: `let f = fn(x: Int): x + 1`"))
+    if w == "if":
+        return parse_if(p: mut p, sp: sp)
+    if w == "match":
+        return parse_match(p: mut p, sp: sp)
+    if w == "for":
+        return parse_for(p: mut p, sp: sp)
+    if w == "while":
+        return parse_while(p: mut p, sp: sp)
+    if w == "return":
+        parser.skip(p: mut p)
+        value: Option[ast.Expr] = none
+        if not parser.at_line_end(p: p, n: 0):
+            value = some(pexpr.parse_expr(p: mut p)?)
+        parser.end_line(p: mut p)?
+        return ok(stmt(kind: ast.StmtKind.return_stmt(value), at: sp, end_line: parser.last_line(p)))
+    if (w == "pass" or w == "break" or w == "continue") and (parser.peek_at(p: p, n: 1) == lexer.Tok.newline or parser.peek_at(p: p, n: 1) == lexer.Tok.dedent or parser.peek_at(p: p, n: 1) == lexer.Tok.eof):
+        parser.skip(p: mut p)
+        kind = ast.StmtKind.continue_stmt
+        if w == "pass":
+            kind = ast.StmtKind.pass_stmt
+        elif w == "break":
+            kind = ast.StmtKind.break_stmt
+        return ok(stmt(kind: kind, at: sp, end_line: parser.last_line(p)))
+    if w == "todo" and not parser.is_sym_at(p: p, n: 1, s: "="):
+        parser.skip(p: mut p)
+        if parser.is_sym(p: p, s: "("):
+            ignore(value: pexpr.parse_args(p: mut p)?, why: "the note of todo(...) is dropped")
+        parser.end_line(p: mut p)?
+        return ok(stmt(kind: ast.StmtKind.todo_stmt, at: sp, end_line: parser.last_line(p)))
+    if (w == "fail" or w == "ignore" or w == "debug") and parser.is_sym_at(p: p, n: 1, s: "("):
+        return parse_special(p: mut p, w: w, sp: sp)
+    return parse_simple(p: mut p, sp: sp)
+
+fn parse_let(p: mut parser.P, w: Text, sp: diag.Span) -> Result[ast.Stmt, diag.Diag]:
+    parser.skip(p: mut p)
+    mutable = w == "var"
+    if parser.is_word(p: p, w: "mut"):
+        parser.skip(p: mut p)
+        mutable = true
+    name = parser.plain_ident(p: mut p, what: "binding name")?
+    ty: Option[ast.TypeExpr] = none
+    if parser.is_sym(p: p, s: ":"):
+        parser.skip(p: mut p)
+        ty = some(pexpr.parse_type(p: mut p)?)
+    if not parser.is_sym(p: p, s: "="):
+        return err(parser.err_expected(p: p, what: "`= value` (bindings are always initialized)"))
+    parser.skip(p: mut p)
+    value = pexpr.parse_expr(p: mut p)?
+    parser.end_line(p: mut p)?
+    return ok(stmt(kind: ast.StmtKind.let_stmt(name: name.text, ty: ty, value: value, mutable: mutable, implicit: false), at: sp, end_line: parser.last_line(p)))
+
+fn text_arg(a: ast.Arg) -> Option[Text]:
+    match a.value.kind:
+        case ast.ExprKind.text_lit(t):
+            return some(t)
+        case ast.ExprKind.int_lit(_):
+            return none
+        case ast.ExprKind.float_lit(_):
+            return none
+        case ast.ExprKind.bool_lit(_):
+            return none
+        case ast.ExprKind.list_lit(_):
+            return none
+        case ast.ExprKind.map_lit(_):
+            return none
+        case ast.ExprKind.path(_):
+            return none
+        case ast.ExprKind.field(base: _, name: _):
+            return none
+        case ast.ExprKind.call(callee: _, args: _):
+            return none
+        case ast.ExprKind.binary(op: _, left: _, right: _):
+            return none
+        case ast.ExprKind.not_op(_):
+            return none
+        case ast.ExprKind.neg(_):
+            return none
+        case ast.ExprKind.try_op(_):
+            return none
+        case ast.ExprKind.paren(_):
+            return none
+        case ast.ExprKind.result_ref:
+            return none
+        case ast.ExprKind.old_val(_):
+            return none
+        case ast.ExprKind.closure(params: _, ret: _, effects: _, body: _):
+            return none
+        case ast.ExprKind.index(base: _, key: _):
+            return none
+        case ast.ExprKind.cond(test: _, then: _, other: _):
+            return none
+
+fn parse_special(p: mut parser.P, w: Text, sp: diag.Span) -> Result[ast.Stmt, diag.Diag]:
+    why "fail(why: \"...\"), ignore(value: e, why: \"...\") and debug(value: e)"
+    parser.skip(p: mut p)
+    args = pexpr.parse_args(p: mut p)?
+    kind = ast.StmtKind.pass_stmt
+    if w == "fail":
+        if args.len() != 1:
+            return err(diag.error(code: "E-SYNTAX", at: sp, message: "fail takes one reason: fail(why: \"...\")"))
+        a = args.get(0).unwrap()
+        if a.name != "" and a.name != "why":
+            return err(diag.error(code: "E-SYNTAX", at: sp, message: "fail takes one reason: fail(why: \"...\")"))
+        match text_arg(a):
+            case some(t):
+                kind = ast.StmtKind.fail_stmt(t)
+            case none:
+                return err(diag.error(code: "E-SYNTAX", at: a.span, message: "fail takes a text literal: fail(why: \"...\")"))
+    elif w == "ignore":
+        value: Option[ast.Expr] = none
+        reason: Option[Text] = none
+        for item in args.enumerate():
+            i = item.index
+            a = item.value
+            n = a.name
+            if n == "":
+                n = "value" if i == 0 else "why"
+            if n == "value":
+                value = some(a.value)
+            elif n == "why":
+                match text_arg(a):
+                    case some(t):
+                        reason = some(t)
+                    case none:
+                        return err(diag.error(code: "E-SYNTAX", at: a.span, message: "the reason is a text literal"))
+            else:
+                return err(diag.error(code: "E-SYNTAX", at: a.span, message: "ignore takes value and why"))
+        if value.is_none() or reason.is_none():
+            return err(diag.error(code: "E-SYNTAX", at: sp, message: "write ignore(value: expr, why: \"reason the result does not matter\")"))
+        kind = ast.StmtKind.ignore_stmt(value: value.unwrap(), why: reason.unwrap())
+    else:
+        if args.len() != 1:
+            return err(diag.error(code: "E-SYNTAX", at: sp, message: "debug takes one value: debug(value: x)"))
+        kind = ast.StmtKind.debug_stmt(args.get(0).unwrap().value)
+    parser.end_line(p: mut p)?
+    return ok(stmt(kind: kind, at: sp, end_line: parser.last_line(p)))
+
+fn assign_op(t: lexer.Tok) -> Assigned:
+    match t:
+        case lexer.Tok.sym(s):
+            if s == "=":
+                return Assigned(found: true, op: none)
+            if s == "+=":
+                return Assigned(found: true, op: some(ast.BinOp.add))
+            if s == "-=":
+                return Assigned(found: true, op: some(ast.BinOp.sub))
+            if s == "*=":
+                return Assigned(found: true, op: some(ast.BinOp.mul))
+            if s == "/=":
+                return Assigned(found: true, op: some(ast.BinOp.div))
+            return Assigned(found: false, op: none)
+        case lexer.Tok.ident(_):
+            return Assigned(found: false, op: none)
+        case lexer.Tok.int_lit(_):
+            return Assigned(found: false, op: none)
+        case lexer.Tok.float_lit(_):
+            return Assigned(found: false, op: none)
+        case lexer.Tok.text_lit(_):
+            return Assigned(found: false, op: none)
+        case lexer.Tok.fstr(_):
+            return Assigned(found: false, op: none)
+        case lexer.Tok.newline:
+            return Assigned(found: false, op: none)
+        case lexer.Tok.indent:
+            return Assigned(found: false, op: none)
+        case lexer.Tok.dedent:
+            return Assigned(found: false, op: none)
+        case lexer.Tok.eof:
+            return Assigned(found: false, op: none)
+
+fn field_assign_ahead(p: parser.P) -> Bool:
+    i = 0
+    while parser.is_ident_at(p: p, n: i) bound 100000000:
+        i = i + 1
+        if parser.is_sym_at(p: p, n: i, s: "."):
+            i = i + 1
+        else:
+            return parser.is_sym_at(p: p, n: i, s: "=") or parser.is_sym_at(p: p, n: i, s: "+=") or parser.is_sym_at(p: p, n: i, s: "-=")
+    return false
+
+fn parse_simple(p: mut parser.P, sp: diag.Span) -> Result[ast.Stmt, diag.Diag]:
+    why "Assignment `name = expr`, `name += expr`, `name: T = value`, `xs[i] = v`, or an expression statement."
+    n = parser.word_at(p: p, n: 0)
+    n_ok = n != "" and (not lexer.is_keyword(n) or n == "result")
+    if n_ok and parser.is_sym_at(p: p, n: 1, s: ":"):
+        parser.skip(p: mut p)
+        parser.skip(p: mut p)
+        ty = pexpr.parse_type(p: mut p)?
+        if not parser.is_sym(p: p, s: "="):
+            return err(diag.error(code: "E-SYNTAX", at: parser.here(p), message: "a declaration needs a value: `" ++ n ++ ": T = value`"))
+        parser.skip(p: mut p)
+        value = pexpr.parse_expr(p: mut p)?
+        parser.end_line(p: mut p)?
+        return ok(stmt(kind: ast.StmtKind.let_stmt(name: n, ty: some(ty), value: value, mutable: true, implicit: true), at: sp, end_line: sp.line))
+    if n_ok:
+        asg = assign_op(parser.peek_at(p: p, n: 1))
+        if asg.found:
+            nsp = parser.advance(p: mut p).span
+            parser.skip(p: mut p)
+            rhs = pexpr.parse_expr(p: mut p)?
+            value = rhs
+            match asg.op:
+                case some(op):
+                    target = parser.mk(p: mut p, kind: ast.ExprKind.path([n]), at: nsp)
+                    value = parser.mk(p: mut p, kind: ast.ExprKind.binary(op: op, left: target, right: rhs), at: nsp)
+                case none:
+                    pass
+            parser.end_line(p: mut p)?
+            return ok(stmt(kind: ast.StmtKind.assign(name: n, value: value), at: sp, end_line: sp.line))
+    if n != "" and parser.is_sym_at(p: p, n: 1, s: ".") and field_assign_ahead(p):
+        return err(diag.error(code: "E-SYNTAX", at: sp, message: "fields cannot be assigned; build a new record: `p = Point(x: 1.0, y: p.y)`"))
+    e = pexpr.parse_expr(p: mut p)?
+    asg2 = assign_op(parser.peek(p))
+    if asg2.found:
+        match e.kind:
+            case ast.ExprKind.index(base, key):
+                match base.kind:
+                    case ast.ExprKind.path(segs):
+                        if segs.len() == 1:
+                            return parse_setitem(p: mut p, e: e, base: base, key: key, segs: segs, op: asg2.op, sp: sp)
+                    case ast.ExprKind.int_lit(_):
+                        pass
+                    case ast.ExprKind.float_lit(_):
+                        pass
+                    case ast.ExprKind.text_lit(_):
+                        pass
+                    case ast.ExprKind.bool_lit(_):
+                        pass
+                    case ast.ExprKind.list_lit(_):
+                        pass
+                    case ast.ExprKind.map_lit(_):
+                        pass
+                    case ast.ExprKind.field(base: _, name: _):
+                        pass
+                    case ast.ExprKind.call(callee: _, args: _):
+                        pass
+                    case ast.ExprKind.binary(op: _, left: _, right: _):
+                        pass
+                    case ast.ExprKind.not_op(_):
+                        pass
+                    case ast.ExprKind.neg(_):
+                        pass
+                    case ast.ExprKind.try_op(_):
+                        pass
+                    case ast.ExprKind.paren(_):
+                        pass
+                    case ast.ExprKind.result_ref:
+                        pass
+                    case ast.ExprKind.old_val(_):
+                        pass
+                    case ast.ExprKind.closure(params: _, ret: _, effects: _, body: _):
+                        pass
+                    case ast.ExprKind.index(base: _, key: _):
+                        pass
+                    case ast.ExprKind.cond(test: _, then: _, other: _):
+                        pass
+            case ast.ExprKind.int_lit(_):
+                pass
+            case ast.ExprKind.float_lit(_):
+                pass
+            case ast.ExprKind.text_lit(_):
+                pass
+            case ast.ExprKind.bool_lit(_):
+                pass
+            case ast.ExprKind.list_lit(_):
+                pass
+            case ast.ExprKind.map_lit(_):
+                pass
+            case ast.ExprKind.path(_):
+                pass
+            case ast.ExprKind.field(base: _, name: _):
+                pass
+            case ast.ExprKind.call(callee: _, args: _):
+                pass
+            case ast.ExprKind.binary(op: _, left: _, right: _):
+                pass
+            case ast.ExprKind.not_op(_):
+                pass
+            case ast.ExprKind.neg(_):
+                pass
+            case ast.ExprKind.try_op(_):
+                pass
+            case ast.ExprKind.paren(_):
+                pass
+            case ast.ExprKind.result_ref:
+                pass
+            case ast.ExprKind.old_val(_):
+                pass
+            case ast.ExprKind.closure(params: _, ret: _, effects: _, body: _):
+                pass
+            case ast.ExprKind.cond(test: _, then: _, other: _):
+                pass
+        return err(diag.error(code: "E-SYNTAX", at: parser.here(p), message: "only a local name or `local[key]` can be assigned: `name = value`, `xs[i] = value`"))
+    parser.end_line(p: mut p)?
+    return ok(stmt(kind: ast.StmtKind.expr_stmt(e), at: sp, end_line: parser.last_line(p)))
+
+fn parse_setitem(p: mut parser.P, e: ast.Expr, base: ast.Expr, key: ast.Expr, segs: List[Text], op: Option[ast.BinOp], sp: diag.Span) -> Result[ast.Stmt, diag.Diag]:
+    why "`xs[i] = v` / `m[k] = v` / `m[k] += v`: a call that changes the collection."
+    asp = parser.advance(p: mut p).span
+    rhs = pexpr.parse_expr(p: mut p)?
+    value = rhs
+    match op:
+        case some(o):
+            unwrap_callee = parser.mk(p: mut p, kind: ast.ExprKind.field(base: e, name: "unwrap"), at: asp)
+            cur = parser.mk(p: mut p, kind: ast.ExprKind.call(callee: unwrap_callee, args: []), at: asp)
+            value = parser.mk(p: mut p, kind: ast.ExprKind.binary(op: o, left: cur, right: rhs), at: asp)
+        case none:
+            pass
+    parser.end_line(p: mut p)?
+    callee = parser.mk(p: mut p, kind: ast.ExprKind.path(segs ++ ["__setitem"]), at: base.span)
+    args = [ast.Arg(name: "", value: key, is_mut: false, span: key.span), ast.Arg(name: "", value: value, is_mut: false, span: asp)]
+    call = parser.mk(p: mut p, kind: ast.ExprKind.call(callee: callee, args: args), at: sp)
+    return ok(stmt(kind: ast.StmtKind.expr_stmt(call), at: sp, end_line: parser.last_line(p)))
+
+fn parse_if(p: mut parser.P, sp: diag.Span) -> Result[ast.Stmt, diag.Diag]:
+    parser.skip(p: mut p)
+    arms: List[ast.IfArm] = []
+    c = pexpr.parse_expr(p: mut p)?
+    body = parse_block(p: mut p, what: "`if`")?
+    arms.push(ast.IfArm(test: c, body: body, span: sp))
+    else_body: Option[ast.Block] = none
+    more = true
+    while more bound 100000000:
+        parser.skip_newlines(p: mut p)
+        esp = parser.here(p)
+        if parser.is_word(p: p, w: "elif") or (parser.is_word(p: p, w: "else") and parser.is_word_at(p: p, n: 1, w: "if")):
+            if parser.is_word(p: p, w: "else"):
+                parser.skip(p: mut p)
+            parser.skip(p: mut p)
+            ec = pexpr.parse_expr(p: mut p)?
+            eb = parse_block(p: mut p, what: "`elif`")?
+            arms.push(ast.IfArm(test: ec, body: eb, span: esp))
+        else:
+            if parser.is_word(p: p, w: "else"):
+                parser.skip(p: mut p)
+                b = parse_block(p: mut p, what: "`else`")?
+                else_body = some(ast.Block(body: b, span: esp))
+            more = false
+    return ok(stmt(kind: ast.StmtKind.if_stmt(arms: arms, else_body: else_body), at: sp, end_line: parser.last_line(p)))
+
+fn parse_match(p: mut parser.P, sp: diag.Span) -> Result[ast.Stmt, diag.Diag]:
+    parser.skip(p: mut p)
+    scrutinee = pexpr.parse_expr(p: mut p)?
+    parser.open_block(p: mut p, what: "`match`")?
+    arms: List[ast.Arm] = []
+    else_body: Option[ast.Block] = none
+    parser.skip_newlines(p: mut p)
+    while not parser.at_block_end(p) bound 100000000:
+        asp = parser.here(p)
+        is_wild = (parser.is_word(p: p, w: "case") and parser.is_word_at(p: p, n: 1, w: "_") and parser.is_sym_at(p: p, n: 2, s: ":")) or parser.is_word(p: p, w: "else")
+        if is_wild:
+            if else_body.is_some():
+                return err(diag.error(code: "E-SYNTAX", at: asp, message: "a match has at most one `case _:` arm"))
+            if parser.is_word(p: p, w: "case"):
+                parser.skip(p: mut p)
+            parser.skip(p: mut p)
+            wb = parse_block(p: mut p, what: "`case _`")?
+            else_body = some(ast.Block(body: wb, span: asp))
+        elif parser.is_word(p: p, w: "case"):
+            if else_body.is_some():
+                return err(diag.error(code: "E-SYNTAX", at: asp, message: "`case _:` must be the last arm"))
+            parser.skip(p: mut p)
+            pattern = parse_pattern(p: mut p)?
+            if parser.is_word(p: p, w: "if"):
+                return err(diag.error(code: "E-SYNTAX", at: parser.here(p), message: "no guards on case arms: test the condition with `if` inside the arm"))
+            ab = parse_block(p: mut p, what: "`case`")?
+            arms.push(ast.Arm(pattern: pattern, body: ab, span: asp))
+        else:
+            return err(parser.err_expected(p: p, what: "`case Pattern:` (each arm of a match starts with `case`)"))
+        parser.skip_newlines(p: mut p)
+    parser.close_block(p: mut p)
+    if arms.is_empty():
+        return err(diag.error(code: "E-SYNTAX", at: sp, message: "a match needs `case Pattern:` arms"))
+    return ok(stmt(kind: ast.StmtKind.match_stmt(scrutinee: scrutinee, arms: arms, else_body: else_body), at: sp, end_line: parser.last_line(p)))
+
+fn parse_pattern(p: mut parser.P) -> Result[ast.Pattern, diag.Diag]:
+    sp = parser.here(p)
+    match parser.peek(p):
+        case lexer.Tok.int_lit(i):
+            parser.skip(p: mut p)
+            return ok(ast.Pattern.int_pat(value: i, span: sp))
+        case lexer.Tok.sym(s):
+            if s == "-":
+                parser.skip(p: mut p)
+                match parser.peek(p):
+                    case lexer.Tok.int_lit(i):
+                        parser.skip(p: mut p)
+                        return ok(ast.Pattern.int_pat(value: 0 - i, span: sp))
+                    case lexer.Tok.ident(_):
+                        return err(parser.err_expected(p: p, what: "an integer"))
+                    case lexer.Tok.float_lit(_):
+                        return err(parser.err_expected(p: p, what: "an integer"))
+                    case lexer.Tok.text_lit(_):
+                        return err(parser.err_expected(p: p, what: "an integer"))
+                    case lexer.Tok.fstr(_):
+                        return err(parser.err_expected(p: p, what: "an integer"))
+                    case lexer.Tok.sym(_):
+                        return err(parser.err_expected(p: p, what: "an integer"))
+                    case lexer.Tok.newline:
+                        return err(parser.err_expected(p: p, what: "an integer"))
+                    case lexer.Tok.indent:
+                        return err(parser.err_expected(p: p, what: "an integer"))
+                    case lexer.Tok.dedent:
+                        return err(parser.err_expected(p: p, what: "an integer"))
+                    case lexer.Tok.eof:
+                        return err(parser.err_expected(p: p, what: "an integer"))
+        case lexer.Tok.text_lit(s):
+            parser.skip(p: mut p)
+            return ok(ast.Pattern.text_pat(value: s, span: sp))
+        case lexer.Tok.ident(w):
+            if w == "true" or w == "false" or w == "True" or w == "False":
+                parser.skip(p: mut p)
+                return ok(ast.Pattern.bool_pat(value: w.lower() == "true", span: sp))
+            return parse_variant_pattern(p: mut p, sp: sp)
+        case lexer.Tok.float_lit(_):
+            pass
+        case lexer.Tok.fstr(_):
+            pass
+        case lexer.Tok.newline:
+            pass
+        case lexer.Tok.indent:
+            pass
+        case lexer.Tok.dedent:
+            pass
+        case lexer.Tok.eof:
+            pass
+    return err(parser.err_expected(p: p, what: "a pattern: a variant (e.g. Shape.circle(radius: r)), an Int, a Text or a Bool literal"))
+
+fn parse_variant_pattern(p: mut parser.P, sp: diag.Span) -> Result[ast.Pattern, diag.Diag]:
+    path = parser.dotted(p: mut p, what: "a variant such as Shape.circle or some")?
+    fields: List[ast.PatField] = []
+    if parser.is_sym(p: p, s: "("):
+        parser.skip(p: mut p)
+        more = true
+        while more bound 100000000:
+            fsp = parser.here(p)
+            first = parser.ident(p: mut p, what: "binding name")?
+            if parser.is_sym(p: p, s: ":") or parser.is_sym(p: p, s: "="):
+                parser.skip(p: mut p)
+                bind = parser.ident(p: mut p, what: "binding name or _")?
+                fields.push(ast.PatField(field: first.text, bind: bind.text, span: fsp))
+            else:
+                if parser.is_sym(p: p, s: "("):
+                    return err(diag.error(code: "E-SYNTAX", at: parser.here(p), message: "no nested patterns: bind the field to a name and `match` it inside the arm"))
+                fields.push(ast.PatField(field: "", bind: first.text, span: fsp))
+            more = parser.is_sym(p: p, s: ",")
+            if more:
+                parser.skip(p: mut p)
+        ignore(value: parser.expect_sym(p: mut p, s: ")")?, why: "only the error matters")
+    return ok(ast.Pattern.variant_pat(path: path.text, fields: fields, span: sp))
+
+fn range_arg(args: List[ast.Arg], i: Int) -> ast.Expr:
+    return args.get(i).unwrap().value
+
+fn parse_for(p: mut parser.P, sp: diag.Span) -> Result[ast.Stmt, diag.Diag]:
+    parser.skip(p: mut p)
+    first = parser.plain_ident(p: mut p, what: "loop variable")?
+    second = ""
+    if parser.is_sym(p: p, s: ","):
+        parser.skip(p: mut p)
+        second = parser.plain_ident(p: mut p, what: "loop variable")?.text
+    ty: Option[ast.TypeExpr] = none
+    if parser.is_sym(p: p, s: ":"):
+        parser.skip(p: mut p)
+        ty = some(pexpr.parse_type(p: mut p)?)
+    ignore(value: parser.expect_word(p: mut p, w: "in")?, why: "only the error matters")
+    iter = ast.ForIter.range(lo: ast.synth(kind: ast.ExprKind.int_lit(0), at: sp), hi: ast.synth(kind: ast.ExprKind.int_lit(0), at: sp), inclusive: false)
+    if parser.is_word(p: p, w: "range") and parser.is_sym_at(p: p, n: 1, s: "("):
+        rsp = parser.here(p)
+        parser.skip(p: mut p)
+        args = pexpr.parse_args(p: mut p)?
+        if args.len() == 1:
+            iter = ast.ForIter.range(lo: parser.mk(p: mut p, kind: ast.ExprKind.int_lit(0), at: rsp), hi: range_arg(args: args, i: 0), inclusive: false)
+        elif args.len() == 2:
+            iter = ast.ForIter.range(lo: range_arg(args: args, i: 0), hi: range_arg(args: args, i: 1), inclusive: false)
+        else:
+            return err(diag.error(code: "E-SYNTAX", at: rsp, message: "range takes (end) or (start, end); there is no step: use `while`"))
+    else:
+        lo = pexpr.parse_expr(p: mut p)?
+        if parser.is_sym(p: p, s: "..<") or parser.is_sym(p: p, s: "..="):
+            inclusive = parser.is_sym(p: p, s: "..=")
+            parser.skip(p: mut p)
+            hi = pexpr.parse_expr(p: mut p)?
+            iter = ast.ForIter.range(lo: lo, hi: hi, inclusive: inclusive)
+        else:
+            iter = ast.ForIter.over(lo)
+    body = parse_block(p: mut p, what: "`for`")?
+    loop_var = first.text
+    if second != "":
+        pk: Option[PairKind] = none
+        match iter:
+            case ast.ForIter.over(e):
+                pk = pair_kind(p: mut p, e: e)
+            case ast.ForIter.range(lo: _, hi: _, inclusive: _):
+                return err(diag.error(code: "E-SYNTAX", at: first.span, message: "a range loop has one variable"))
+        if pk.is_none():
+            return err(diag.error(code: "E-SYNTAX", at: first.span, message: "two loop variables work with `m.items()` (key, value) and `enumerate(xs)` (index, value)"))
+        k = pk.unwrap()
+        loop_var = k.var
+        iter = ast.ForIter.over(k.iter)
+        lets: List[ast.Stmt] = []
+        for nf in [[first.text, k.first], [second, k.second]]:
+            bind = nf.get(0).unwrap()
+            if bind != "_":
+                value = parser.mk(p: mut p, kind: ast.ExprKind.path([loop_var, nf.get(1).unwrap()]), at: first.span)
+                lets.push(stmt(kind: ast.StmtKind.let_stmt(name: bind, ty: none, value: value, mutable: false, implicit: false), at: first.span, end_line: first.span.line))
+        body = lets ++ body
+    return ok(stmt(kind: ast.StmtKind.for_stmt(var: loop_var, ty: ty, iter: iter, body: body), at: sp, end_line: parser.last_line(p)))
+
+fn pair_kind(p: mut parser.P, e: ast.Expr) -> Option[PairKind]:
+    why "Which two-variable loop this is; `enumerate(xs)` becomes the method form `xs.enumerate()`."
+    match e.kind:
+        case ast.ExprKind.call(callee, args):
+            match callee.kind:
+                case ast.ExprKind.path(segs):
+                    if segs.len() == 1 and segs.get(0).unwrap() == "enumerate" and args.len() == 1:
+                        recv = args.get(0).unwrap().value
+                        f = parser.mk(p: mut p, kind: ast.ExprKind.field(base: recv, name: "enumerate"), at: callee.span)
+                        rewritten = ast.Expr(kind: ast.ExprKind.call(callee: f, args: []), span: e.span, id: e.id)
+                        return some(PairKind(first: "index", second: "value", var: "item", iter: rewritten))
+                    return pair_by_name(m: segs.last().unwrap_or(""), e: e)
+                case ast.ExprKind.field(base: _, name: m):
+                    return pair_by_name(m: m, e: e)
+                case ast.ExprKind.int_lit(_):
+                    return none
+                case ast.ExprKind.float_lit(_):
+                    return none
+                case ast.ExprKind.text_lit(_):
+                    return none
+                case ast.ExprKind.bool_lit(_):
+                    return none
+                case ast.ExprKind.list_lit(_):
+                    return none
+                case ast.ExprKind.map_lit(_):
+                    return none
+                case ast.ExprKind.call(callee: _, args: _):
+                    return none
+                case ast.ExprKind.binary(op: _, left: _, right: _):
+                    return none
+                case ast.ExprKind.not_op(_):
+                    return none
+                case ast.ExprKind.neg(_):
+                    return none
+                case ast.ExprKind.try_op(_):
+                    return none
+                case ast.ExprKind.paren(_):
+                    return none
+                case ast.ExprKind.result_ref:
+                    return none
+                case ast.ExprKind.old_val(_):
+                    return none
+                case ast.ExprKind.closure(params: _, ret: _, effects: _, body: _):
+                    return none
+                case ast.ExprKind.index(base: _, key: _):
+                    return none
+                case ast.ExprKind.cond(test: _, then: _, other: _):
+                    return none
+        case ast.ExprKind.int_lit(_):
+            return none
+        case ast.ExprKind.float_lit(_):
+            return none
+        case ast.ExprKind.text_lit(_):
+            return none
+        case ast.ExprKind.bool_lit(_):
+            return none
+        case ast.ExprKind.list_lit(_):
+            return none
+        case ast.ExprKind.map_lit(_):
+            return none
+        case ast.ExprKind.path(_):
+            return none
+        case ast.ExprKind.field(base: _, name: _):
+            return none
+        case ast.ExprKind.binary(op: _, left: _, right: _):
+            return none
+        case ast.ExprKind.not_op(_):
+            return none
+        case ast.ExprKind.neg(_):
+            return none
+        case ast.ExprKind.try_op(_):
+            return none
+        case ast.ExprKind.paren(_):
+            return none
+        case ast.ExprKind.result_ref:
+            return none
+        case ast.ExprKind.old_val(_):
+            return none
+        case ast.ExprKind.closure(params: _, ret: _, effects: _, body: _):
+            return none
+        case ast.ExprKind.index(base: _, key: _):
+            return none
+        case ast.ExprKind.cond(test: _, then: _, other: _):
+            return none
+
+fn pair_by_name(m: Text, e: ast.Expr) -> Option[PairKind]:
+    if m == "enumerate":
+        return some(PairKind(first: "index", second: "value", var: "item", iter: e))
+    if m == "items" or m == "entries":
+        return some(PairKind(first: "key", second: "value", var: "entry", iter: e))
+    return none
+
+fn parse_while(p: mut parser.P, sp: diag.Span) -> Result[ast.Stmt, diag.Diag]:
+    parser.skip(p: mut p)
+    c = pexpr.parse_expr(p: mut p)?
+    limit = parser.mk(p: mut p, kind: ast.ExprKind.int_lit(parser.default_while_bound), at: sp)
+    if parser.is_word(p: p, w: "bound"):
+        parser.skip(p: mut p)
+        limit = pexpr.parse_expr(p: mut p)?
+    body = parse_block(p: mut p, what: "`while`")?
+    return ok(stmt(kind: ast.StmtKind.while_stmt(test: c, bound: limit, body: body), at: sp, end_line: parser.last_line(p)))

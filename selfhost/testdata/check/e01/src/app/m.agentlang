@@ -1,0 +1,211 @@
+module app.m
+
+pub type Point:
+    x: Int
+    y: Int
+
+pub enum Shape:
+    circle(radius: Float)
+    square(side: Float)
+    dot
+
+type Box:
+    w: Int
+
+fn two(a: Int, b: Int) -> Int:
+    return a + b
+
+fn argc() -> Int:
+    return two(1, 2, 3)
+
+fn argdup() -> Int:
+    return two(a: 1, a: 2)
+
+fn argmiss() -> Int:
+    return two(a: 1)
+
+fn argunk() -> Int:
+    return two(a: 1, c: 2)
+
+fn capmut(xs: List[Int]) -> List[Int]:
+    out: List[Int] = []
+    ys = xs.map(fn(x): out.push(x))
+    return out
+
+fn clos() -> List[Int]:
+    return [1, 2].map(fn(a, b): a + b)
+
+fn contract_result(a: Int) -> Int:
+    requires result > 0
+    return a
+
+fn contract_old(a: Int) -> Int:
+    return old(a)
+
+fn field_unknown(p: Point) -> Int:
+    return p.z
+
+fn field_enum(s: Shape) -> Float:
+    return s.radius
+
+fn field_prim(a: Int) -> Int:
+    return a.foo
+
+fn match_dup(s: Shape) -> Int:
+    match s:
+        case circle(radius: _):
+            return 1
+        case circle(radius: _):
+            return 2
+        case square(side: _):
+            return 3
+        case dot:
+            return 4
+
+fn match_lit(a: Int) -> Int:
+    match a:
+        case 1:
+            return 1
+        case 1:
+            return 2
+        case _:
+            return 3
+
+fn nonexh(s: Shape) -> Int:
+    match s:
+        case circle(radius: _):
+            return 1
+
+fn method_unknown(a: Int) -> Int:
+    return a.frobnicate()
+
+fn add_one(xs: mut List[Int]):
+    xs.push(1)
+
+fn mut_arg(xs: List[Int]):
+    add_one(mut xs)
+
+fn mut_unused(xs: mut List[Int]) -> Int:
+    return len(xs)
+
+fn reserved() -> Int:
+    std = 1
+    return std
+
+fn pat_bad(s: Shape) -> Int:
+    match s:
+        case app.m.Shape.triangle(side: _):
+            return 1
+        case _:
+            return 0
+
+fn pat_fields(s: Shape) -> Float:
+    match s:
+        case square(q):
+            return q
+        case _:
+            return 0.0
+
+fn pat_type(a: Int) -> Int:
+    match a:
+        case "x":
+            return 1
+        case _:
+            return 0
+
+fn no_ret_type(a: Int):
+    return a
+
+fn shadow(a: Int) -> Int:
+    a = 2
+    let a: Int = 3
+    return a
+
+fn try_ctx(t: Text) -> Int:
+    n = std.text.parse_int(text: t)?
+    return n
+
+fn arity(xs: List[Int, Int]) -> Int:
+    return 0
+
+fn type_val() -> Int:
+    p = Point
+    return 0
+
+fn unused_res(a: Int) -> Int:
+    two(a, a)
+    return a
+
+fn variant_args() -> Shape:
+    return Shape.circle
+
+fn variant_noargs() -> Shape:
+    return Shape.dot()
+
+fn why_empty(a: Int) -> Int:
+    if a > 0:
+        fail(why: "")
+    ignore(value: two(a, a), why: "")
+    return a
+
+fn dbg(a: Int) -> Int:
+    debug a
+    return a
+
+fn td(a: Int) -> Int:
+    todo
+
+fn auto_unwrap(xs: List[Int]) -> Int:
+    return xs[0] + 1
+
+fn eff_unknown() -> Int:
+    effects {telepathy}
+    return 1
+
+fn eff_unused() -> Int:
+    effects {fs.read}
+    return 1
+
+fn Bad_Name(a: Int) -> Int:
+    return a
+
+fn dup_param(a: Int, a: Int) -> Int:
+    return a
+
+fn assign_imm(a: Int) -> Int:
+    let b: Int = 1
+    b = 2
+    return b
+
+fn text_plus(a: Text, b: Int) -> Text:
+    return a + b
+
+fn cond_type(a: Int) -> Int:
+    if a:
+        return 1
+    return 0
+
+const big: Int = two(1, 2)
+
+const bad_case_Const: Int = 1
+
+pub type empty_rec:
+    why "nothing"
+    invariant true
+
+pub enum Dup:
+    a
+    a
+
+test "t1":
+    covers app.m.nope
+    expect two(1, 2) == 3
+
+test "t2":
+    covers app.m.two
+    x = 1
+
+property "p1":
+    covers app.m.two
+    forall f: fn(Int) -> Int
+    expect two(1, 2) == two(1, 2)

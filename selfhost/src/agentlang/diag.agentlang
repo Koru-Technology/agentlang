@@ -1,0 +1,130 @@
+module agentlang.diag
+
+pub type Span:
+    line: Int
+    col: Int
+
+pub type Fix:
+    kind: Text
+    text: Text
+
+pub type Diag:
+    code: Text
+    is_error: Bool
+    file: Text
+    span: Span
+    symbol: Text
+    message: Text
+    expected: Text
+    found: Text
+    fixes: List[Fix]
+    notes: List[Text]
+
+pub fn span(line: Int, col: Int) -> Span:
+    return Span(line: line, col: col)
+
+pub fn no_span() -> Span:
+    return Span(line: 0, col: 0)
+
+pub fn error(code: Text, at: Span, message: Text) -> Diag:
+    why "a blocking diagnostic"
+    return Diag(code: code, is_error: true, file: "", span: at, symbol: "", message: message, expected: "", found: "", fixes: [], notes: [])
+
+pub fn warning(code: Text, at: Span, message: Text) -> Diag:
+    return Diag(code: code, is_error: false, file: "", span: at, symbol: "", message: message, expected: "", found: "", fixes: [], notes: [])
+
+pub fn note(d: Diag, text: Text) -> Diag:
+    return Diag(code: d.code, is_error: d.is_error, file: d.file, span: d.span, symbol: d.symbol, message: d.message, expected: d.expected, found: d.found, fixes: d.fixes, notes: d.notes ++ [text])
+
+pub fn fix(d: Diag, kind: Text, text: Text) -> Diag:
+    return Diag(code: d.code, is_error: d.is_error, file: d.file, span: d.span, symbol: d.symbol, message: d.message, expected: d.expected, found: d.found, fixes: d.fixes ++ [Fix(kind: kind, text: text)], notes: d.notes)
+
+pub fn replace_fix(d: Diag, text: Text) -> Diag:
+    return fix(d: d, kind: "replace", text: text)
+
+pub fn with_found(d: Diag, text: Text) -> Diag:
+    return Diag(code: d.code, is_error: d.is_error, file: d.file, span: d.span, symbol: d.symbol, message: d.message, expected: d.expected, found: text, fixes: d.fixes, notes: d.notes)
+
+pub fn with_expected(d: Diag, text: Text) -> Diag:
+    return Diag(code: d.code, is_error: d.is_error, file: d.file, span: d.span, symbol: d.symbol, message: d.message, expected: text, found: d.found, fixes: d.fixes, notes: d.notes)
+
+pub fn in_file(d: Diag, file: Text) -> Diag:
+    if d.file != "":
+        return d
+    return Diag(code: d.code, is_error: d.is_error, file: file, span: d.span, symbol: d.symbol, message: d.message, expected: d.expected, found: d.found, fixes: d.fixes, notes: d.notes)
+
+pub fn with_symbol(d: Diag, symbol: Text) -> Diag:
+    if d.symbol != "":
+        return d
+    return Diag(code: d.code, is_error: d.is_error, file: d.file, span: d.span, symbol: symbol, message: d.message, expected: d.expected, found: d.found, fixes: d.fixes, notes: d.notes)
+
+pub fn as_warning(d: Diag) -> Diag:
+    return Diag(code: d.code, is_error: false, file: d.file, span: d.span, symbol: d.symbol, message: d.message, expected: d.expected, found: d.found, fixes: d.fixes, notes: d.notes)
+
+pub fn with_code(d: Diag, code: Text, message: Text) -> Diag:
+    return Diag(code: code, is_error: d.is_error, file: d.file, span: d.span, symbol: d.symbol, message: message, expected: d.expected, found: d.found, fixes: d.fixes, notes: d.notes)
+
+pub fn with_span(d: Diag, at: Span) -> Diag:
+    return Diag(code: d.code, is_error: d.is_error, file: d.file, span: at, symbol: d.symbol, message: d.message, expected: d.expected, found: d.found, fixes: d.fixes, notes: d.notes)
+
+pub fn levenshtein(a: Text, b: Text) -> Int:
+    xs = a.chars()
+    ys = b.chars()
+    prev: List[Int] = []
+    for k in 0..<ys.len() + 1:
+        prev.push(k)
+    for i in 1..=xs.len():
+        cur = [i]
+        for j in 1..=ys.len():
+            cost = 0 if xs.get(i - 1).unwrap() == ys.get(j - 1).unwrap() else 1
+            best = (prev.get(j).unwrap() + 1).min(cur.get(j - 1).unwrap() + 1)
+            cur.push(best.min(prev.get(j - 1).unwrap() + cost))
+        prev = cur
+    return prev.last().unwrap_or(0)
+
+fn last_seg(p: Text) -> Text:
+    return p.split(".").last().unwrap_or(p)
+
+fn without_last(p: Text) -> Text:
+    parts = p.split(".")
+    return parts.slice(from: 0, to: parts.len() - 1).join(".")
+
+type Scored:
+    score: Int
+    name: Text
+
+fn score_of(target: Text, c: Text) -> Int:
+    why "0 for the same last segment, a small edit distance otherwise, -1 when too far"
+    tlast = last_seg(target)
+    clast = last_seg(c)
+    d_full = levenshtein(a: target, b: c)
+    d_last = levenshtein(a: tlast, b: clast)
+    if clast == tlast:
+        return 0
+    if d_full <= (target.len() // 4).max(2):
+        return 1 + d_full
+    if target.contains(".") and d_last <= (tlast.len() // 4).max(1) and levenshtein(a: without_last(target), b: without_last(c)) <= 2:
+        return 2 + d_last
+    if not target.contains(".") and d_last <= (tlast.len() // 3).max(1):
+        return 2 + d_last
+    return -1
+
+pub fn nearest(target: Text, candidates: List[Text], k: Int) -> List[Text]:
+    why "nearest names: same last segment first, then small edit distance"
+    scored: List[Scored] = []
+    for c in candidates:
+        s = score_of(target: target, c: c)
+        if s >= 0:
+            scored.push(Scored(score: s, name: c))
+    out: List[Text] = []
+    for x in scored.sort():
+        if out.len() < k:
+            out.push(x.name)
+    return out
+
+fn unit():
+    pass
+
+fn ok_unit() -> Result[Unit, Diag]:
+    why "The Unit value as a Result, for functions that only report errors."
+    return ok(unit())

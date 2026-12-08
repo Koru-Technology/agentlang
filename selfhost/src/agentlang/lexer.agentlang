@@ -1,0 +1,374 @@
+module agentlang.lexer
+
+pub type FPart:
+    is_expr: Bool
+    text: Text
+
+pub enum Tok:
+    ident(name: Text)
+    int_lit(value: Int)
+    float_lit(value: Float)
+    text_lit(value: Text)
+    fstr(parts: List[FPart])
+    sym(s: Text)
+    newline
+    indent
+    dedent
+    eof
+
+pub type Token:
+    tok: Tok
+    span: diag.Span
+
+pub const keywords: List[Text] = ["module", "fn", "def", "pub", "type", "enum", "trait", "impl", "let", "var", "const", "mut", "if", "elif", "else", "match", "case", "for", "in", "while", "bound", "return", "effects", "requires", "ensures", "invariant", "example", "test", "property", "expect", "forall", "covers", "why", "and", "or", "not", "ignore", "allow", "todo", "debug", "fail", "result", "old", "true", "false", "lambda"]
+
+const syms: List[Text] = ["..<", "..=", "->", "==", "!=", "<=", ">=", "++", "//", "**", "&&", "||", "+=", "-=", "*=", "/=", "(", ")", "[", "]", "{", "}", ",", ":", ".", "<", ">", "=", "+", "-", "*", "/", "%", "?", "!", "|"]
+
+pub fn is_keyword(word: Text) -> Bool:
+    return keywords.contains(word)
+
+fn at(cs: List[Text], i: Int) -> Text:
+    return cs.get(i).unwrap_or("")
+
+fn carriage_return() -> Text:
+    return 13.from_code_point().unwrap_or("")
+
+fn is_ascii_alpha(c: Text) -> Bool:
+    code = c.code_point().unwrap_or(0)
+    return (code >= 65 and code <= 90) or (code >= 97 and code <= 122)
+
+fn is_ident_char(c: Text) -> Bool:
+    return c.is_alnum() or c == "_"
+
+type Step:
+    why "One lexed token: the token, the index after it and the column after it."
+    tok: Tok
+    next: Int
+    col: Int
+
+fn syntax(at_span: diag.Span, message: Text) -> diag.Diag:
+    return diag.error(code: "E-SYNTAX", at: at_span, message: message)
+
+fn foreign(at_span: diag.Span, found: Text, message: Text) -> diag.Diag:
+    return diag.with_found(d: diag.error(code: "E-FOREIGN-SYNTAX", at: at_span, message: message), text: found)
+
+pub fn comment_lines(src: Text) -> List[Int]:
+    why "Lines (1-based) that carry a `#` comment."
+    out: List[Int] = []
+    for item in src.split("\n").enumerate():
+        k = item.index
+        line = item.value
+        quote = ""
+        esc = false
+        done = false
+        for c in line.chars():
+            if done:
+                continue
+            if quote != "":
+                if esc:
+                    esc = false
+                elif c == "\\":
+                    esc = true
+                elif c == quote:
+                    quote = ""
+                continue
+            if c == "\"" or c == "'":
+                quote = c
+            elif c == "#":
+                out.push(k + 1)
+                done = true
+    return out
+
+fn fstring_expr(cs: List[Text], start: Int, q: Text) -> Int:
+    why "index of the `}` closing an f-string expression that starts at `start`, or -1"
+    depth = 0
+    k = start
+    in_q = ""
+    while k < cs.len() and at(cs: cs, i: k) != "\n" bound 100000000:
+        ch = at(cs: cs, i: k)
+        if in_q != "":
+            if ch == in_q:
+                in_q = ""
+        elif (ch == "\"" or ch == "'") and ch != q:
+            in_q = ch
+        elif ch == "(" or ch == "[" or ch == "{":
+            depth = depth + 1
+        elif ch == ")" or ch == "]" or (ch == "}" and depth > 0):
+            depth = depth - 1
+        elif ch == "}":
+            return k
+        k = k + 1
+    return -1
+
+fn lex_fstring(cs: List[Text], i: Int, col: Int, sp: diag.Span) -> Result[Step, diag.Diag]:
+    q = at(cs: cs, i: i + 1)
+    j = i + 2
+    parts: List[FPart] = []
+    lit = ""
+    while at(cs: cs, i: j) != q bound 100000000:
+        d = at(cs: cs, i: j)
+        if d == "" or d == "\n":
+            return err(syntax(at_span: sp, message: "unterminated f-string"))
+        e = at(cs: cs, i: j + 1)
+        if d == "\\":
+            if e == "n":
+                lit = lit ++ "\n"
+            elif e == "t":
+                lit = lit ++ "\t"
+            else:
+                lit = lit ++ e
+            j = j + 2
+        elif d == "{" and e == "{":
+            lit = lit ++ "{"
+            j = j + 2
+        elif d == "}" and e == "}":
+            lit = lit ++ "}"
+            j = j + 2
+        elif d == "{":
+            if lit != "":
+                parts.push(FPart(is_expr: false, text: lit))
+                lit = ""
+            k = fstring_expr(cs: cs, start: j + 1, q: q)
+            if k < 0:
+                return err(syntax(at_span: sp, message: "unterminated `{` in f-string"))
+            parts.push(FPart(is_expr: true, text: cs.slice(from: j + 1, to: k).join("")))
+            j = k + 1
+        else:
+            lit = lit ++ d
+            j = j + 1
+    if lit != "":
+        parts.push(FPart(is_expr: false, text: lit))
+    return ok(Step(tok: fstr(parts), next: j + 1, col: col + (j + 1 - i)))
+
+fn lex_text(cs: List[Text], i: Int, line: Int, col: Int) -> Result[Step, diag.Diag]:
+    q = at(cs: cs, i: i)
+    sp = diag.span(line: line, col: col)
+    s: List[Text] = []
+    j = i + 1
+    ccol = col + 1
+    while at(cs: cs, i: j) != q bound 100000000:
+        d = at(cs: cs, i: j)
+        if d == "" or d == "\n":
+            return err(syntax(at_span: sp, message: "unterminated text literal"))
+        if d == "\\":
+            e = at(cs: cs, i: j + 1)
+            if e == "n":
+                s.push("\n")
+            elif e == "t":
+                s.push("\t")
+            elif e == "\"" or e == "'" or e == "\\":
+                s.push(e)
+            else:
+                return err(syntax(at_span: diag.span(line: line, col: ccol), message: "unknown escape `\\" ++ e ++ "`; allowed escapes are \\n \\t \\\" \\' \\\\"))
+            j = j + 2
+            ccol = ccol + 2
+        else:
+            s.push(d)
+            j = j + 1
+            ccol = ccol + 1
+    return ok(Step(tok: text_lit(s.join("")), next: j + 1, col: col + (j + 1 - i)))
+
+fn lex_number(cs: List[Text], i: Int, col: Int, sp: diag.Span) -> Result[Step, diag.Diag]:
+    j = i
+    while at(cs: cs, i: j).is_digit() or at(cs: cs, i: j) == "_" bound 100000000:
+        j = j + 1
+    is_float = false
+    if at(cs: cs, i: j) == "." and at(cs: cs, i: j + 1).is_digit():
+        is_float = true
+        j = j + 1
+        while at(cs: cs, i: j).is_digit() or at(cs: cs, i: j) == "_" bound 100000000:
+            j = j + 1
+    if is_ascii_alpha(at(cs: cs, i: j)):
+        whole = cs.slice(from: i, to: j + 1).join("")
+        return err(syntax(at_span: sp, message: "malformed number `" ++ whole ++ "`; integers are plain digits and floats always contain a dot (3.0); no exponents, suffixes or hex"))
+    digits = cs.slice(from: i, to: j).join("").replace(from: "_", to: "")
+    tok = eof
+    if is_float:
+        match digits.parse_float():
+            case ok(f):
+                tok = float_lit(f)
+            case err(_):
+                return err(syntax(at_span: sp, message: "bad float"))
+    else:
+        match digits.parse_int():
+            case ok(v):
+                tok = int_lit(v)
+            case err(_):
+                return err(syntax(at_span: sp, message: "integer literal does not fit in 64 bits"))
+    return ok(Step(tok: tok, next: j, col: col + (j - i)))
+
+fn match_sym(cs: List[Text], i: Int) -> Text:
+    rest = cs.slice(from: i, to: i + 3).join("")
+    for s in syms:
+        if rest.starts_with(s):
+            return s
+    return ""
+
+fn bad_char(c: Text, nxt: Text, sp: diag.Span) -> Result[Bool, diag.Diag]:
+    why "foreign operators get a targeted message"
+    two = c ++ nxt
+    if two == "=>":
+        return err(foreign(at_span: sp, found: "=>", message: "`=>` is not Agentlang; match arms are `case Pattern:`, closures are `fn(x: T) -> U: expr`"))
+    if two == "::":
+        return err(foreign(at_span: sp, found: "::", message: "paths use `.`, e.g. std.list.len"))
+    if c == ";":
+        return err(foreign(at_span: sp, found: ";", message: "no semicolons: one statement per line"))
+    if (c == "&" and nxt != "&") or c == "^" or c == "~" or c == "@" or c == "$" or c == "`" or c == "\\":
+        return err(foreign(at_span: sp, found: c, message: "`" ++ c ++ "` is not a Agentlang operator"))
+    return ok(false)
+
+pub fn lex(src: Text) -> Result[List[Token], diag.Diag]:
+    why "Tokens of a source text, with Indent/Dedent for blocks and Newline at the end of each logical line."
+    cs = src.chars()
+    n = cs.len()
+    toks: List[Token] = []
+    i = 0
+    line = 1
+    col = 1
+    depth = 0
+    indents = [0]
+    at_start = true
+    while i < n bound 100000000:
+        if at_start and depth == 0:
+            width = 0
+            j = i
+            while at(cs: cs, i: j) == " " or at(cs: cs, i: j) == "\t" bound 100000000:
+                width = width + (4 if at(cs: cs, i: j) == "\t" else 1)
+                j = j + 1
+            first = at(cs: cs, i: j)
+            if first == "" or first == "\n" or first == carriage_return() or first == "#":
+                while j < n and at(cs: cs, i: j) != "\n" bound 100000000:
+                    j = j + 1
+                if j < n:
+                    j = j + 1
+                col = 1
+                line = line + 1
+                i = j
+                continue
+            sp = diag.span(line: line, col: width + 1)
+            cur = indents.last().unwrap_or(0)
+            if width > cur:
+                indents.push(width)
+                toks.push(Token(tok: indent, span: sp))
+            elif width < cur:
+                while width < indents.last().unwrap_or(0) bound 100000000:
+                    indents.pop()
+                    toks.push(Token(tok: dedent, span: sp))
+                if width != indents.last().unwrap_or(0):
+                    return err(diag.note(d: diag.error(code: "E-INDENT", at: sp, message: "this line's indentation does not match any enclosing block"), text: "indent blocks by 4 spaces; a block ends where the indentation returns to an outer level"))
+            col = width + 1
+            i = j
+            at_start = false
+            continue
+        c = at(cs: cs, i: i)
+        sp = diag.span(line: line, col: col)
+        nxt = at(cs: cs, i: i + 1)
+        if c == "\n":
+            if depth == 0:
+                toks.push(Token(tok: newline, span: sp))
+                at_start = true
+            i = i + 1
+            line = line + 1
+            col = 1
+        elif c == " " or c == "\t" or c == carriage_return():
+            i = i + 1
+            col = col + 1
+        elif c == "#":
+            while i < n and at(cs: cs, i: i) != "\n" bound 100000000:
+                i = i + 1
+                col = col + 1
+        elif (c == "/" and nxt == "*") or (c == "-" and nxt == "-"):
+            return err(foreign(at_span: sp, found: c ++ nxt, message: "comments start with `#`; state intent in a `why \"...\"` line of the function"))
+        elif c == "f" and (nxt == "\"" or nxt == "'") and not (i > 0 and is_ident_char(at(cs: cs, i: i - 1))):
+            st = lex_fstring(cs: cs, i: i, col: col, sp: sp)?
+            toks.push(Token(tok: st.tok, span: sp))
+            i = st.next
+            col = st.col
+        elif (c == "\"" or c == "'") and nxt == c and at(cs: cs, i: i + 2) == c:
+            j = i + 3
+            while not (at(cs: cs, i: j) == c and at(cs: cs, i: j + 1) == c and at(cs: cs, i: j + 2) == c) bound 100000000:
+                if j >= n:
+                    return err(syntax(at_span: sp, message: "unterminated triple-quoted text"))
+                j = j + 1
+            raw = cs.slice(from: i + 3, to: j)
+            text = raw.join("").split_whitespace().join(" ")
+            toks.push(Token(tok: text_lit(text), span: sp))
+            nl = raw.count(fn(x): x == "\n")
+            if nl > 0:
+                line = line + nl
+                after = 0
+                for ch in raw:
+                    after = 0 if ch == "\n" else after + 1
+                col = after + 4
+            else:
+                col = col + (raw.len() + 6)
+            i = j + 3
+        elif c == "\"" or c == "'":
+            st = lex_text(cs: cs, i: i, line: line, col: col)?
+            toks.push(Token(tok: st.tok, span: sp))
+            i = st.next
+            col = st.col
+        elif c.is_digit():
+            st = lex_number(cs: cs, i: i, col: col, sp: sp)?
+            toks.push(Token(tok: st.tok, span: sp))
+            i = st.next
+            col = st.col
+        elif c.is_alpha() or c == "_":
+            j = i
+            while is_ident_char(at(cs: cs, i: j)) bound 100000000:
+                j = j + 1
+            toks.push(Token(tok: ident(cs.slice(from: i, to: j).join("")), span: sp))
+            col = col + (j - i)
+            i = j
+        else:
+            ignore(value: bad_char(c: c, nxt: nxt, sp: sp)?, why: "only the error matters")
+            s = match_sym(cs: cs, i: i)
+            if s == "":
+                return err(syntax(at_span: sp, message: "unexpected character `" ++ c ++ "`"))
+            if s == "." and nxt == ".":
+                return err(diag.replace_fix(d: syntax(at_span: sp, message: "ranges are written `a..<b` (exclusive) or `a..=b` (inclusive)"), text: "..<"))
+            if s == "(" or s == "[" or s == "{":
+                depth = depth + 1
+            elif s == ")" or s == "]" or s == "}":
+                depth = (depth - 1).max(0)
+            toks.push(Token(tok: sym(s), span: sp))
+            i = i + s.len()
+            col = col + s.len()
+    end = diag.span(line: line, col: 1)
+    last_is_newline = false
+    match toks.last():
+        case some(t):
+            last_is_newline = t.tok == newline
+        case none:
+            last_is_newline = true
+    if not last_is_newline:
+        toks.push(Token(tok: newline, span: end))
+    while indents.len() > 1 bound 100000000:
+        indents.pop()
+        toks.push(Token(tok: dedent, span: end))
+    toks.push(Token(tok: eof, span: diag.span(line: line + 1, col: 1)))
+    return ok(toks)
+
+pub fn describe(t: Tok) -> Text:
+    why "how a token is named in a syntax error"
+    match t:
+        case ident(s):
+            return "`" ++ s ++ "`"
+        case int_lit(i):
+            return "`" ++ i.to_text() ++ "`"
+        case float_lit(f):
+            return "`" ++ f.to_text() ++ "`"
+        case text_lit(s):
+            return "\"" ++ s ++ "\""
+        case fstr(_):
+            return "an f-string"
+        case sym(s):
+            return "`" ++ s ++ "`"
+        case newline:
+            return "end of line"
+        case indent:
+            return "an indented block"
+        case dedent:
+            return "the end of the block"
+        case eof:
+            return "end of file"

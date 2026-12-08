@@ -1,0 +1,225 @@
+module agentlang.globals
+
+type PInfo:
+    name: Text
+    ty: types.Ty
+    is_mut: Bool
+
+type FnInfo:
+    path: Text
+    mpath: Text
+    tparams: List[Text]
+    evars: List[Text]
+    params: List[PInfo]
+    ret: types.Ty
+    effects: types.EffSet
+    public: Bool
+    is_std: Bool
+    literal: List[Text]
+    doc: Text
+    file: Text
+    span: diag.Span
+
+type RecordInfo:
+    path: Text
+    mpath: Text
+    tparams: List[Text]
+    fields: List[types.TyField]
+    public: Bool
+    is_std: Bool
+    opaque: Bool
+
+type VariantInfo:
+    name: Text
+    fields: List[types.TyField]
+
+type EnumInfo:
+    path: Text
+    mpath: Text
+    tparams: List[Text]
+    variants: List[VariantInfo]
+    public: Bool
+    is_std: Bool
+
+type ConstInfo:
+    path: Text
+    mpath: Text
+    ty: types.Ty
+    public: Bool
+    is_std: Bool
+
+type Globals:
+    fns: Map[Text, FnInfo]
+    records: Map[Text, RecordInfo]
+    enums: Map[Text, EnumInfo]
+    consts: Map[Text, ConstInfo]
+    roots: Set[Text]
+
+type Built:
+    g: Globals
+    diags: List[diag.Diag]
+
+fn all_names(g: Globals) -> List[Text]:
+    v = g.fns.keys() ++ g.records.keys() ++ g.enums.keys() ++ g.consts.keys()
+    for e in g.enums.values():
+        for vi in e.variants:
+            v.push(e.path ++ "." ++ vi.name)
+    return v.sort()
+
+fn type_names(g: Globals) -> List[Text]:
+    return (g.records.keys() ++ g.enums.keys()).sort()
+
+fn module_of(path: Text) -> Text:
+    return diag.without_last(path)
+
+fn snake(s: Text) -> Bool:
+    cs = s.chars()
+    if cs.is_empty() or not (cs.get(0).unwrap() >= "a" and cs.get(0).unwrap() <= "z"):
+        return false
+    for c in cs:
+        if not ((c >= "a" and c <= "z") or (c >= "0" and c <= "9") or c == "_"):
+            return false
+    return not s.contains("__") and not s.ends_with("_")
+
+fn pascal(s: Text) -> Bool:
+    cs = s.chars()
+    if cs.is_empty() or not (cs.get(0).unwrap() >= "A" and cs.get(0).unwrap() <= "Z"):
+        return false
+    return cs.all(fn(c): (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9"))
+
+fn to_snake(s: Text) -> Text:
+    o = ""
+    cs = s.chars()
+    for i in 0..<cs.len():
+        c = cs.get(i).unwrap()
+        if c >= "A" and c <= "Z":
+            if i > 0 and not o.ends_with("_"):
+                o = o ++ "_"
+            o = o ++ c.lower()
+        elif c == "-":
+            o = o ++ "_"
+        else:
+            o = o ++ c
+    return trim_underscores(o).replace(from: "__", to: "_")
+
+fn trim_underscores(s: Text) -> Text:
+    a = 0
+    b = s.len()
+    while a < b and s.char_at(a).unwrap() == "_" bound 100000000:
+        a = a + 1
+    while b > a and s.char_at(b - 1).unwrap() == "_" bound 100000000:
+        b = b - 1
+    return s.slice(from: a, to: b)
+
+fn to_pascal(s: Text) -> Text:
+    return s.split("_").filter(fn(p): not p.is_empty()).map(fn(p): p.slice(from: 0, to: 1).upper() ++ p.slice(from: 1, to: p.len())).join("")
+
+fn split_tparams(tps: List[Text]) -> List[List[Text]]:
+    return [tps.filter(fn(p): not printer.is_effect_var(p)), tps.filter(fn(p): printer.is_effect_var(p))]
+
+fn arity(path: Text, n: Int, args: List[types.Ty], sp: diag.Span) -> Result[Unit, diag.Diag]:
+    if args.len() != n:
+        return err(diag.error(code: "E-TYPE-ARITY", at: sp, message: "`" ++ path ++ "` takes " ++ n.to_text() ++ " type argument(s), found " ++ args.len().to_text()))
+    return diag.ok_unit()
+
+fn arg_at(args: List[types.Ty], i: Int) -> types.Ty:
+    return args.get(i).unwrap_or(types.Ty.error_t)
+
+pub fn resolve_type(g: Globals, t: ast.TypeExpr, tparams: List[Text], evars: List[Text]) -> Result[types.Ty, diag.Diag]:
+    match t:
+        case ast.TypeExpr.func(params: params, ret: ret, effects: effs, span: sp):
+            ps: List[types.TyField] = []
+            for p in params:
+                ps.push(types.TyField(name: p.name, ty: resolve_type(g: g, t: p.ty, tparams: tparams, evars: evars)?))
+            r = resolve_type(g: g, t: ret, tparams: tparams, evars: evars)?
+            e = resolve_effects(effs: effs, evars: evars, sp: sp)?
+            return ok(types.Ty.fn_t(types.FnTy(params: ps, ret: r, effects: e)))
+        case ast.TypeExpr.named(path: path, args: targs, span: sp):
+            a: List[types.Ty] = []
+            for x in targs:
+                a.push(resolve_type(g: g, t: x, tparams: tparams, evars: evars)?)
+            return resolve_named(g: g, path: path, a: a, sp: sp, tparams: tparams)
+
+fn simple_type(path: Text) -> Option[types.Ty]:
+    if path == "Int":
+        return some(types.Ty.int_t)
+    if path == "Float":
+        return some(types.Ty.float_t)
+    if path == "Bool":
+        return some(types.Ty.bool_t)
+    if path == "Text":
+        return some(types.Ty.text_t)
+    if path == "Bytes":
+        return some(types.Ty.bytes_t)
+    if path == "Unit":
+        return some(types.Ty.unit_t)
+    return none
+
+fn resolve_named(g: Globals, path: Text, a: List[types.Ty], sp: diag.Span, tparams: List[Text]) -> Result[types.Ty, diag.Diag]:
+    match simple_type(path):
+        case some(st):
+            arity(path: path, n: 0, args: a, sp: sp)?
+            return ok(st)
+        case none:
+            pass
+    if path == "List":
+        arity(path: path, n: 1, args: a, sp: sp)?
+        return ok(types.Ty.list_t(arg_at(args: a, i: 0)))
+    if path == "Set":
+        arity(path: path, n: 1, args: a, sp: sp)?
+        return ok(types.Ty.set_t(arg_at(args: a, i: 0)))
+    if path == "Untrusted":
+        arity(path: path, n: 1, args: a, sp: sp)?
+        return ok(types.Ty.untrusted(arg_at(args: a, i: 0)))
+    if path == "Map":
+        arity(path: path, n: 2, args: a, sp: sp)?
+        return ok(types.Ty.map_t(key: arg_at(args: a, i: 0), value: arg_at(args: a, i: 1)))
+    if tparams.contains(path):
+        arity(path: path, n: 0, args: a, sp: sp)?
+        return ok(types.Ty.param(path))
+    match g.records.get(path):
+        case some(r):
+            arity(path: path, n: r.tparams.len(), args: a, sp: sp)?
+            return ok(types.Ty.named(path: path, args: a))
+        case none:
+            pass
+    match g.enums.get(path):
+        case some(e):
+            arity(path: path, n: e.tparams.len(), args: a, sp: sp)?
+            return ok(types.Ty.named(path: path, args: a))
+        case none:
+            pass
+    return err(unknown_type(g: g, p: path, sp: sp))
+
+fn unknown_type(g: Globals, p: Text, sp: diag.Span) -> diag.Diag:
+    d = diag.with_found(d: diag.error(code: "E-TYPE-UNKNOWN", at: sp, message: "unknown type `" ++ p ++ "`"), text: p)
+    match types.foreign_type_hint(p):
+        case some(h):
+            return diag.replace_fix(d: diag.note(d: d, text: "`" ++ p ++ "` is not a Agentlang type; write " ++ h), text: h)
+        case none:
+            pass
+    cands = type_names(g) ++ types.primitives ++ ["List", "Map", "Set", "Untrusted"]
+    near = diag.nearest(target: p, candidates: cands, k: 3)
+    if not near.is_empty():
+        d = diag.note(d: diag.replace_fix(d: d, text: near.get(0).unwrap()), text: "did you mean: " ++ near.join(", "))
+    if not p.contains("."):
+        d = diag.note(d: d, text: "types declared in modules are written fully qualified, e.g. app.geo.Shape")
+    return d
+
+pub fn resolve_effects(effs: List[Text], evars: List[Text], sp: diag.Span) -> Result[types.EffSet, diag.Diag]:
+    labels: Set[Text] = std.set.new()
+    vars: Set[Text] = std.set.new()
+    for it in effs:
+        if types.effect_labels.contains(it):
+            labels.insert(it)
+        elif evars.contains(it):
+            vars.insert(it)
+        else:
+            near = diag.nearest(target: it, candidates: types.effect_labels, k: 3)
+            d = diag.note(d: diag.error(code: "E-EFFECT-UNKNOWN", at: sp, message: "unknown effect `" ++ it ++ "`"), text: "effect labels are: " ++ types.effect_labels.join(", "))
+            if printer.is_effect_var(it):
+                d = diag.note(d: d, text: "an effect variable must be declared in the function's brackets: fn name[T, " ++ it ++ "] ...")
+            if not near.is_empty():
+                d = diag.replace_fix(d: d, text: near.get(0).unwrap())
+            return err(d)
+    return ok(types.EffSet(labels: labels, vars: vars))

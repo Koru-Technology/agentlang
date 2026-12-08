@@ -1,0 +1,398 @@
+module agentlang.resolve
+
+const resolve_primitives: List[Text] = ["Int", "Float", "Bool", "Text", "Bytes", "Unit", "List", "Map", "Set", "Untrusted"]
+
+type VariantRef:
+    name: Text
+    enum_path: Text
+
+type Names:
+    values: Set[Text]
+    consts: Set[Text]
+    types: Set[Text]
+    variants: Map[Text, List[Text]]
+    project_modules: List[Text]
+    module_variants: Map[Text, List[VariantRef]]
+
+type Rx:
+    why "The read-only part of a resolver: the names and where it is"
+    names: Names
+    mpath: Text
+    tparams: List[Text]
+
+fn build_names(project: List[ast.Module], std_mods: List[ast.Module]) -> Names:
+    values: Set[Text] = std.set.new()
+    consts: Set[Text] = std.set.new()
+    types: Set[Text] = std.set.new()
+    variants: Map[Text, List[Text]] = {}
+    module_variants: Map[Text, List[VariantRef]] = {}
+    for sf in stdlib.std_fns():
+        values.insert(sf.path)
+    for sc in stdlib.std_consts():
+        values.insert(sc.path)
+        consts.insert(sc.path)
+    for o in stdlib.std_opaque():
+        types.insert(o)
+    for m in project ++ std_mods:
+        mv = module_variants.get_or(key: m.path, default: [])
+        for it in m.items:
+            path = m.path ++ "." ++ ast.item_name(it)
+            match it:
+                case ast.Item.fn_item(_):
+                    values.insert(path)
+                case ast.Item.const_item(_):
+                    values.insert(path)
+                    consts.insert(path)
+                case ast.Item.type_item(_):
+                    values.insert(path)
+                    types.insert(path)
+                case ast.Item.enum_item(e):
+                    types.insert(path)
+                    for v in e.variants:
+                        vp = path ++ "." ++ v.name
+                        values.insert(vp)
+                        variants.insert(key: vp, value: v.fields.map(fn(f): f.name))
+                        mv.push(VariantRef(name: v.name, enum_path: path))
+                case ast.Item.test_item(_):
+                    pass
+        if not mv.is_empty():
+            module_variants.insert(key: m.path, value: mv)
+    return Names(values: values, consts: consts, types: types, variants: variants, project_modules: project.map(fn(m): m.path), module_variants: module_variants)
+
+fn prelude(first: Text) -> Option[Text]:
+    if first == "some" or first == "Some":
+        return some("std.option.Option.some")
+    if first == "none" or first == "None":
+        return some("std.option.Option.none")
+    if first == "ok" or first == "Ok":
+        return some("std.result.Result.ok")
+    if first == "err" or first == "Err":
+        return some("std.result.Result.err")
+    if first == "Option":
+        return some("std.option.Option")
+    if first == "Result":
+        return some("std.result.Result")
+    return none
+
+fn value(n: Names, segs: List[Text], mpath: Text) -> Option[List[Text]]:
+    why "Qualify a value path (a function, constant, record constructor or variant), if it can be. A constant may be followed by field reads and a method: `limits.max_len`, `words.contains(w)`."
+    match value_exact(n: n, segs: segs, mpath: mpath):
+        case some(q):
+            return some(q)
+        case none:
+            pass
+    if n.values.contains(segs.join(".")):
+        return none
+    k = segs.len() - 1
+    while k >= 1 bound 1000:
+        head = segs.slice(from: 0, to: k)
+        q = value_exact(n: n, segs: head, mpath: mpath).unwrap_or(head)
+        if n.consts.contains(q.join(".")):
+            out = q ++ segs.slice(from: k, to: segs.len())
+            return none if out == segs else some(out)
+        k = k - 1
+    return none
+
+fn variant_hits(n: Names, mpath: Text, name: Text) -> List[Text]:
+    return n.module_variants.get_or(key: mpath, default: []).filter(fn(v): v.name == name).map(fn(v): v.enum_path ++ "." ++ name)
+
+fn value_exact(n: Names, segs: List[Text], mpath: Text) -> Option[List[Text]]:
+    full = segs.join(".")
+    if n.values.contains(full):
+        return none
+    first = segs.get(0).unwrap()
+    cands = [mpath ++ "." ++ full]
+    match prelude(first):
+        case some(p):
+            rest = segs.slice(from: 1, to: segs.len())
+            cands.push(p if rest.is_empty() else p ++ "." ++ rest.join("."))
+        case none:
+            pass
+    cands.push("std." ++ full)
+    if segs.len() > 1:
+        for pm in n.project_modules:
+            if pm.ends_with("." ++ first):
+                cands.push(pm ++ "." ++ segs.slice(from: 1, to: segs.len()).join("."))
+    for c in cands:
+        if n.values.contains(c):
+            return some(c.split("."))
+    if segs.len() == 1:
+        hits = variant_hits(n: n, mpath: mpath, name: first)
+        if hits.len() == 1:
+            return some(hits.get(0).unwrap().split("."))
+    elsewhere = n.project_modules.filter(fn(pm): pm != mpath).map(fn(pm): pm ++ "." ++ full).filter(fn(c): n.values.contains(c))
+    if elsewhere.len() == 1:
+        return some(elsewhere.get(0).unwrap().split("."))
+    if segs.len() == 1 and elsewhere.is_empty():
+        all_hits: List[Text] = []
+        for pm in n.project_modules:
+            all_hits = all_hits ++ variant_hits(n: n, mpath: pm, name: first)
+        if all_hits.len() == 1:
+            return some(all_hits.get(0).unwrap().split("."))
+    return none
+
+fn type_alias(path: Text) -> Option[Text]:
+    if path == "int":
+        return some("Int")
+    if path == "float":
+        return some("Float")
+    if ["bool", "Boolean", "boolean"].contains(path):
+        return some("Bool")
+    if ["str", "string", "String"].contains(path):
+        return some("Text")
+    if path == "list":
+        return some("List")
+    if ["dict", "Dict", "HashMap"].contains(path):
+        return some("Map")
+    if ["set", "HashSet"].contains(path):
+        return some("Set")
+    if path == "Optional":
+        return some("std.option.Option")
+    if path == "None":
+        return some("Unit")
+    return none
+
+fn type_path(n: Names, path: Text, mpath: Text) -> Option[Text]:
+    match type_alias(path):
+        case some(a):
+            return some(a)
+        case none:
+            pass
+    if resolve_primitives.contains(path) or n.types.contains(path):
+        return none
+    first = path.split(".").get(0).unwrap()
+    cands = [mpath ++ "." ++ path]
+    match prelude(first):
+        case some(p):
+            if not (p.ends_with(".some") or p.ends_with(".none") or p.ends_with(".ok") or p.ends_with(".err")):
+                cands.push(p)
+        case none:
+            pass
+    cands.push("std." ++ path)
+    for pm in n.project_modules:
+        prefix = diag.last_seg(pm) ++ "."
+        if path.starts_with(prefix):
+            cands.push(pm ++ "." ++ path.slice(from: prefix.len(), to: path.len()))
+    for c in cands:
+        if n.types.contains(c):
+            return some(c)
+    elsewhere = n.project_modules.map(fn(pm): pm ++ "." ++ path).filter(fn(c): n.types.contains(c))
+    if elsewhere.len() == 1:
+        return elsewhere.get(0)
+    return none
+
+fn res_type(rx: Rx, t: ast.TypeExpr) -> ast.TypeExpr:
+    match t:
+        case ast.TypeExpr.named(path: path, args: args, span: sp):
+            p = path
+            if not rx.tparams.contains(path):
+                p = type_path(n: rx.names, path: path, mpath: rx.mpath).unwrap_or(path)
+            return ast.TypeExpr.named(path: p, args: args.map(fn(a): res_type(rx: rx, t: a)), span: sp)
+        case ast.TypeExpr.func(params: params, ret: ret, effects: effs, span: sp):
+            ps = params.map(fn(p): ast.TypeParam(name: p.name, ty: res_type(rx: rx, t: p.ty)))
+            return ast.TypeExpr.func(params: ps, ret: res_type(rx: rx, t: ret), effects: effs, span: sp)
+
+fn res_opt_type(rx: Rx, t: Option[ast.TypeExpr]) -> Option[ast.TypeExpr]:
+    match t:
+        case some(x):
+            return some(res_type(rx: rx, t: x))
+        case none:
+            return none
+
+fn res_lines(rx: Rx, sc: List[Text], ls: List[ast.ExprLine]) -> List[ast.ExprLine]:
+    return ls.map(fn(l): ast.ExprLine(value: rbody.res_expr(rx: rx, sc: sc, e: l.value), span: l.span))
+
+fn res_param(rx: Rx, p: ast.Param) -> ast.Param:
+    return ast.Param(name: p.name, ty: res_type(rx: rx, t: p.ty), is_mut: p.is_mut, span: p.span)
+
+fn res_field(rx: Rx, f: ast.Field) -> ast.Field:
+    return ast.Field(name: f.name, ty: res_type(rx: rx, t: f.ty), span: f.span)
+
+fn res_fn(rx: Rx, f: ast.FnDecl) -> ast.FnDecl:
+    sc = f.params.map(fn(p): p.name)
+    return ast.FnDecl(public: f.public, name: f.name, tparams: f.tparams, params: f.params.map(fn(p): res_param(rx: rx, p: p)), ret: res_type(rx: rx, t: f.ret), ret_omitted: f.ret_omitted, why: f.why, allows: f.allows, effects: f.effects, effects_inferred: f.effects_inferred, effects_span: f.effects_span, requires: res_lines(rx: rx, sc: sc, ls: f.requires), ensures: res_lines(rx: rx, sc: sc, ls: f.ensures), examples: res_lines(rx: rx, sc: [], ls: f.examples), body: rbody.res_block(rx: rx, sc: sc, stmts: f.body), span: f.span, begin_line: f.begin_line, end_line: f.end_line)
+
+fn res_covers(rx: Rx, c: ast.TextLine) -> ast.TextLine:
+    match value(n: rx.names, segs: c.value.split("."), mpath: rx.mpath):
+        case some(q):
+            return ast.TextLine(value: q.join("."), span: c.span)
+        case none:
+            return c
+
+fn res_test(rx: Rx, t: ast.TestDecl) -> ast.TestDecl:
+    sc: List[Text] = []
+    foralls: List[ast.Forall] = []
+    for fa in t.foralls:
+        foralls.push(ast.Forall(name: fa.name, ty: res_type(rx: rx, t: fa.ty), span: fa.span))
+        sc.push(fa.name)
+    lines: List[ast.TestLine] = []
+    for l in t.lines:
+        match l:
+            case ast.TestLine.let_line(name: name, ty: ty, value: v, span: sp):
+                lines.push(ast.TestLine.let_line(name: name, ty: res_opt_type(rx: rx, t: ty), value: rbody.res_expr(rx: rx, sc: sc, e: v), span: sp))
+                sc.push(name)
+            case ast.TestLine.expect_line(e: e, span: sp):
+                lines.push(ast.TestLine.expect_line(e: rbody.res_expr(rx: rx, sc: sc, e: e), span: sp))
+    return ast.TestDecl(is_property: t.is_property, name: t.name, covers: t.covers.map(fn(c): res_covers(rx: rx, c: c)), foralls: foralls, lines: lines, span: t.span, end_line: t.end_line)
+
+fn res_item(n: Names, mpath: Text, it: ast.Item) -> ast.Item:
+    match it:
+        case ast.Item.fn_item(f):
+            return ast.Item.fn_item(res_fn(rx: Rx(names: n, mpath: mpath, tparams: f.tparams), f: f))
+        case ast.Item.type_item(t):
+            rx = Rx(names: n, mpath: mpath, tparams: t.tparams)
+            sc = t.fields.map(fn(f): f.name)
+            td = ast.TypeDecl(public: t.public, name: t.name, tparams: t.tparams, why: t.why, fields: t.fields.map(fn(f): res_field(rx: rx, f: f)), invariants: res_lines(rx: rx, sc: sc, ls: t.invariants), span: t.span, end_line: t.end_line)
+            return ast.Item.type_item(td)
+        case ast.Item.enum_item(e):
+            erx = Rx(names: n, mpath: mpath, tparams: e.tparams)
+            vs = e.variants.map(fn(v): ast.Variant(name: v.name, fields: v.fields.map(fn(f): res_field(rx: erx, f: f)), span: v.span))
+            return ast.Item.enum_item(ast.EnumDecl(public: e.public, name: e.name, tparams: e.tparams, why: e.why, variants: vs, span: e.span, end_line: e.end_line))
+        case ast.Item.const_item(c):
+            crx = Rx(names: n, mpath: mpath, tparams: [])
+            return ast.Item.const_item(ast.ConstDecl(public: c.public, name: c.name, ty: res_type(rx: crx, t: c.ty), value: rbody.res_expr(rx: crx, sc: [], e: c.value), span: c.span))
+        case ast.Item.test_item(t):
+            return ast.Item.test_item(res_test(rx: Rx(names: n, mpath: mpath, tparams: []), t: t))
+
+pub fn resolve_module(m: ast.Module, n: Names) -> ast.Module:
+    items = m.items.map(fn(it): res_item(n: n, mpath: m.path, it: it))
+    own: Set[Text] = std.set.new()
+    for it in items:
+        match it:
+            case ast.Item.fn_item(f):
+                own.insert(m.path ++ "." ++ f.name)
+            case ast.Item.type_item(_):
+                pass
+            case ast.Item.enum_item(_):
+                pass
+            case ast.Item.const_item(_):
+                pass
+            case ast.Item.test_item(_):
+                pass
+    out = items.map(fn(it): with_covers(it: it, own: own))
+    return ast.Module(path: m.path, file: m.file, items: out, line_count: m.line_count)
+
+fn with_covers(it: ast.Item, own: Set[Text]) -> ast.Item:
+    match it:
+        case ast.Item.test_item(t):
+            if not t.covers.is_empty():
+                return it
+            found: List[Text] = []
+            for l in t.lines:
+                match l:
+                    case ast.TestLine.let_line(name: _, ty: _, value: v, span: _):
+                        called(e: v, own: own, out: mut found)
+                    case ast.TestLine.expect_line(e: e, span: _):
+                        called(e: e, own: own, out: mut found)
+            cv = found.map(fn(f): ast.TextLine(value: f, span: t.span))
+            return ast.Item.test_item(ast.TestDecl(is_property: t.is_property, name: t.name, covers: cv, foralls: t.foralls, lines: t.lines, span: t.span, end_line: t.end_line))
+        case ast.Item.fn_item(_):
+            return it
+        case ast.Item.type_item(_):
+            return it
+        case ast.Item.enum_item(_):
+            return it
+        case ast.Item.const_item(_):
+            return it
+
+pub fn called(e: ast.Expr, own: Set[Text], out: mut List[Text]):
+    match e.kind:
+        case ast.ExprKind.call(callee, args):
+            match callee.kind:
+                case ast.ExprKind.path(p):
+                    q = p.join(".")
+                    if own.contains(q) and not out.contains(q):
+                        out.push(q)
+                case ast.ExprKind.int_lit(_):
+                    pass
+                case ast.ExprKind.float_lit(_):
+                    pass
+                case ast.ExprKind.text_lit(_):
+                    pass
+                case ast.ExprKind.bool_lit(_):
+                    pass
+                case ast.ExprKind.list_lit(_):
+                    pass
+                case ast.ExprKind.map_lit(_):
+                    pass
+                case ast.ExprKind.field(base: _, name: _):
+                    pass
+                case ast.ExprKind.call(callee: _, args: _):
+                    pass
+                case ast.ExprKind.binary(op: _, left: _, right: _):
+                    pass
+                case ast.ExprKind.not_op(_):
+                    pass
+                case ast.ExprKind.neg(_):
+                    pass
+                case ast.ExprKind.try_op(_):
+                    pass
+                case ast.ExprKind.paren(_):
+                    pass
+                case ast.ExprKind.result_ref:
+                    pass
+                case ast.ExprKind.old_val(_):
+                    pass
+                case ast.ExprKind.closure(params: _, ret: _, effects: _, body: _):
+                    pass
+                case ast.ExprKind.index(base: _, key: _):
+                    pass
+                case ast.ExprKind.cond(test: _, then: _, other: _):
+                    pass
+            called(e: callee, own: own, out: mut out)
+            for a in args:
+                called(e: a.value, own: own, out: mut out)
+        case ast.ExprKind.int_lit(_):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.float_lit(_):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.text_lit(_):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.bool_lit(_):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.list_lit(_):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.map_lit(_):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.path(_):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.field(base: _, name: _):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.binary(op: _, left: _, right: _):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.not_op(_):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.neg(_):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.try_op(_):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.paren(_):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.result_ref:
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.old_val(_):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.closure(params: _, ret: _, effects: _, body: _):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.index(base: _, key: _):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)
+        case ast.ExprKind.cond(test: _, then: _, other: _):
+            for c in ast.children(e):
+                called(e: c, own: own, out: mut out)

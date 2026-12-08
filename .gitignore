@@ -1,1 +1,13 @@
+# Rust build output (root, runtime crate, and crates emitted by `agentlang build`)
 /target
+target/
+
+# Agentlang check/probe caches written on every run (bench baselines under bench/ are tracked on purpose)
+/selfhost/.agentlang/
+/selfhost/testdata/**/.agentlang/
+
+# OS / editor files
+.DS_Store
+*.swp
+.idea/
+.vscode/

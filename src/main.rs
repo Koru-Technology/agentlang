@@ -148,6 +148,79 @@ fn real_main() -> i32 {
                 }
             }
         }
+        // debug: parse one file and print it without elaboration (selfhost parser comparison)
+        "__print" => {
+            let path = rest.first().cloned().unwrap_or_default();
+            let src = std::fs::read_to_string(&path).unwrap_or_default();
+            match lexer::lex(&src) {
+                Ok(toks) => {
+                    let mut p = parser::Parser::new(&toks);
+                    let (m, ds) = p.parse_module(&path);
+                    for d in &ds {
+                        println!("{} {}:{} {}", d.code, d.span.line, d.span.col, d.message);
+                    }
+                    if let Some(m) = m {
+                        print!("{}", printer::Printer::module(&m));
+                    }
+                    0
+                }
+                Err(d) => {
+                    println!("{} {}:{} {}", d.code, d.span.line, d.span.col, d.message);
+                    1
+                }
+            }
+        }
+        // debug: load a project, qualify names and print every module (selfhost resolver comparison)
+        "__resolve" => {
+            let root = PathBuf::from(rest.first().cloned().unwrap_or_default());
+            match project::load(&root) {
+                Ok(mut proj) => {
+                    for d in &proj.diags {
+                        println!("{} {} {}:{} {}", d.code, d.file, d.span.line, d.span.col, d.message);
+                    }
+                    let std_mods = check::std_modules();
+                    let names = {
+                        let mods: Vec<&ast::Module> = proj.files.iter().filter_map(|f| f.module.as_ref()).collect();
+                        resolve::Names::build(&mods, &std_mods)
+                    };
+                    for f in proj.files.iter_mut() {
+                        if let Some(m) = f.module.as_mut() {
+                            resolve::resolve_module(m, &names);
+                            print!("{}", printer::Printer::module(m));
+                        }
+                    }
+                    0
+                }
+                Err(d) => {
+                    println!("{} {}", d.code, d.message);
+                    1
+                }
+            }
+        }
+        "__check" => {
+            let root = PathBuf::from(rest.first().cloned().unwrap_or_default());
+            match driver::analyze(&root) {
+                Ok(a) => {
+                    for d in &a.diags {
+                        println!("{} {} {}:{} [{}] {}", d.code, d.file, d.span.line, d.span.col, d.symbol.clone().unwrap_or_default(), d.message);
+                        for n in &d.notes {
+                            println!("  note: {}", n);
+                        }
+                    }
+                    for (p, e) in &a.out.elab.fn_effects {
+                        println!("effects {} {{{}}}", p, e.items.join(", "));
+                    }
+                    for m in a.modules() {
+                        print!("{}", printer::Printer::module(m));
+                    }
+                    0
+                }
+                Err(d) => {
+                    println!("{} {}", d.code, d.message);
+                    1
+                }
+            }
+        }
         "grammar" => {
             if rest.iter().any(|a| a == "--gbnf") {
                 print!("{}", gbnf::grammar());

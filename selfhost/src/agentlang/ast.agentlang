@@ -1,0 +1,535 @@
+module agentlang.ast
+
+enum TypeExpr:
+    named(path: Text, args: List[TypeExpr], span: diag.Span)
+    func(params: List[TypeParam], ret: TypeExpr, effects: List[Text], span: diag.Span)
+
+type TypeParam:
+    name: Text
+    ty: TypeExpr
+
+type Param:
+    name: Text
+    ty: TypeExpr
+    is_mut: Bool
+    span: diag.Span
+
+type Allow:
+    rule: Text
+    why: Text
+    span: diag.Span
+
+type ExprLine:
+    value: Expr
+    span: diag.Span
+
+type TextLine:
+    value: Text
+    span: diag.Span
+
+type FnDecl:
+    public: Bool
+    name: Text
+    tparams: List[Text]
+    params: List[Param]
+    ret: TypeExpr
+    ret_omitted: Bool
+    why: Option[Text]
+    allows: List[Allow]
+    effects: List[Text]
+    effects_inferred: Bool
+    effects_span: diag.Span
+    requires: List[ExprLine]
+    ensures: List[ExprLine]
+    examples: List[ExprLine]
+    body: List[Stmt]
+    span: diag.Span
+    begin_line: Int
+    end_line: Int
+
+type Field:
+    name: Text
+    ty: TypeExpr
+    span: diag.Span
+
+type TypeDecl:
+    public: Bool
+    name: Text
+    tparams: List[Text]
+    why: Option[Text]
+    fields: List[Field]
+    invariants: List[ExprLine]
+    span: diag.Span
+    end_line: Int
+
+type Variant:
+    name: Text
+    fields: List[Field]
+    span: diag.Span
+
+type EnumDecl:
+    public: Bool
+    name: Text
+    tparams: List[Text]
+    why: Option[Text]
+    variants: List[Variant]
+    span: diag.Span
+    end_line: Int
+
+type ConstDecl:
+    public: Bool
+    name: Text
+    ty: TypeExpr
+    value: Expr
+    span: diag.Span
+
+enum TestLine:
+    let_line(name: Text, ty: Option[TypeExpr], value: Expr, span: diag.Span)
+    expect_line(e: Expr, span: diag.Span)
+
+type Forall:
+    name: Text
+    ty: TypeExpr
+    span: diag.Span
+
+type TestDecl:
+    is_property: Bool
+    name: Text
+    covers: List[TextLine]
+    foralls: List[Forall]
+    lines: List[TestLine]
+    span: diag.Span
+    end_line: Int
+
+enum Item:
+    fn_item(f: FnDecl)
+    type_item(t: TypeDecl)
+    enum_item(e: EnumDecl)
+    const_item(c: ConstDecl)
+    test_item(t: TestDecl)
+
+type Module:
+    path: Text
+    file: Text
+    items: List[Item]
+    line_count: Int
+
+enum BinOp:
+    add
+    sub
+    mul
+    div
+    idiv
+    rem
+    eq
+    ne
+    lt
+    le
+    gt
+    ge
+    op_and
+    op_or
+    concat
+
+type Arg:
+    name: Text
+    value: Expr
+    is_mut: Bool
+    span: diag.Span
+
+type MapEntry:
+    key: Expr
+    value: Expr
+
+type ClosureParam:
+    name: Text
+    ty: Option[TypeExpr]
+    span: diag.Span
+
+enum ExprKind:
+    int_lit(value: Int)
+    float_lit(value: Float)
+    text_lit(value: Text)
+    bool_lit(value: Bool)
+    list_lit(items: List[Expr])
+    map_lit(entries: List[MapEntry])
+    path(segs: List[Text])
+    field(base: Expr, name: Text)
+    call(callee: Expr, args: List[Arg])
+    binary(op: BinOp, left: Expr, right: Expr)
+    not_op(inner: Expr)
+    neg(inner: Expr)
+    try_op(inner: Expr)
+    paren(inner: Expr)
+    result_ref
+    old_val(inner: Expr)
+    closure(params: List[ClosureParam], ret: Option[TypeExpr], effects: Option[List[Text]], body: Expr)
+    index(base: Expr, key: Expr)
+    cond(test: Expr, then: Expr, other: Expr)
+
+type Expr:
+    why "Id: unique per parsed node (0 = made by the checker); keys the elaboration tables"
+    kind: ExprKind
+    span: diag.Span
+    id: Int
+
+type PatField:
+    field: Text
+    bind: Text
+    span: diag.Span
+
+enum Pattern:
+    variant_pat(path: Text, fields: List[PatField], span: diag.Span)
+    int_pat(value: Int, span: diag.Span)
+    text_pat(value: Text, span: diag.Span)
+    bool_pat(value: Bool, span: diag.Span)
+
+type Arm:
+    pattern: Pattern
+    body: List[Stmt]
+    span: diag.Span
+
+type IfArm:
+    test: Expr
+    body: List[Stmt]
+    span: diag.Span
+
+type Block:
+    body: List[Stmt]
+    span: diag.Span
+
+enum ForIter:
+    over(e: Expr)
+    range(lo: Expr, hi: Expr, inclusive: Bool)
+
+enum StmtKind:
+    let_stmt(name: Text, ty: Option[TypeExpr], value: Expr, mutable: Bool, implicit: Bool)
+    assign(name: Text, value: Expr)
+    if_stmt(arms: List[IfArm], else_body: Option[Block])
+    match_stmt(scrutinee: Expr, arms: List[Arm], else_body: Option[Block])
+    for_stmt(var: Text, ty: Option[TypeExpr], iter: ForIter, body: List[Stmt])
+    while_stmt(test: Expr, bound: Expr, body: List[Stmt])
+    return_stmt(value: Option[Expr])
+    expr_stmt(e: Expr)
+    fail_stmt(why: Text)
+    ignore_stmt(value: Expr, why: Text)
+    todo_stmt
+    debug_stmt(e: Expr)
+    pass_stmt
+    break_stmt
+    continue_stmt
+
+type Stmt:
+    kind: StmtKind
+    span: diag.Span
+    end_line: Int
+
+fn synth(kind: ExprKind, at: diag.Span) -> Expr:
+    return Expr(kind: kind, span: at, id: 0)
+
+fn path_expr(segs: List[Text], at: diag.Span) -> Expr:
+    return Expr(kind: path(segs), span: at, id: 0)
+
+fn split_path(p: Text) -> List[Text]:
+    return p.split(".")
+
+fn op_text(op: BinOp) -> Text:
+    match op:
+        case add:
+            return "+"
+        case sub:
+            return "-"
+        case mul:
+            return "*"
+        case div:
+            return "/"
+        case idiv:
+            return "//"
+        case rem:
+            return "%"
+        case eq:
+            return "=="
+        case ne:
+            return "!="
+        case lt:
+            return "<"
+        case le:
+            return "<="
+        case gt:
+            return ">"
+        case ge:
+            return ">="
+        case op_and:
+            return "and"
+        case op_or:
+            return "or"
+        case concat:
+            return "++"
+
+fn prec(op: BinOp) -> Int:
+    match op:
+        case op_or:
+            return 1
+        case op_and:
+            return 2
+        case eq:
+            return 4
+        case ne:
+            return 4
+        case lt:
+            return 4
+        case le:
+            return 4
+        case gt:
+            return 4
+        case ge:
+            return 4
+        case concat:
+            return 5
+        case add:
+            return 6
+        case sub:
+            return 6
+        case mul:
+            return 7
+        case div:
+            return 7
+        case idiv:
+            return 7
+        case rem:
+            return 7
+
+fn item_name(it: Item) -> Text:
+    match it:
+        case fn_item(f):
+            return f.name
+        case type_item(t):
+            return t.name
+        case enum_item(e):
+            return e.name
+        case const_item(c):
+            return c.name
+        case test_item(t):
+            return t.name
+
+fn item_span(it: Item) -> diag.Span:
+    match it:
+        case fn_item(f):
+            return f.span
+        case type_item(t):
+            return t.span
+        case enum_item(e):
+            return e.span
+        case const_item(c):
+            return c.span
+        case test_item(t):
+            return t.span
+
+fn type_span(t: TypeExpr) -> diag.Span:
+    match t:
+        case named(path: _, args: _, span: sp):
+            return sp
+        case func(params: _, ret: _, effects: _, span: sp):
+            return sp
+
+fn pattern_span(p: Pattern) -> diag.Span:
+    match p:
+        case variant_pat(path: _, fields: _, span: sp):
+            return sp
+        case int_pat(value: _, span: sp):
+            return sp
+        case text_pat(value: _, span: sp):
+            return sp
+        case bool_pat(value: _, span: sp):
+            return sp
+
+fn diverges(stmts: List[Stmt]) -> Bool:
+    why "Do these statements always leave the block (return, fail, break, continue)?"
+    match stmts.last():
+        case none:
+            return false
+        case some(s):
+            match s.kind:
+                case return_stmt(_):
+                    return true
+                case fail_stmt(_):
+                    return true
+                case break_stmt:
+                    return true
+                case continue_stmt:
+                    return true
+                case if_stmt(arms, else_body):
+                    match else_body:
+                        case some(eb):
+                            return arms.all(fn(a): diverges(a.body)) and diverges(eb.body)
+                        case none:
+                            return false
+                case match_stmt(scrutinee: _, arms: arms, else_body: else_body):
+                    tail = true
+                    match else_body:
+                        case some(eb):
+                            tail = diverges(eb.body)
+                        case none:
+                            tail = true
+                    return arms.all(fn(a): diverges(a.body)) and tail
+                case let_stmt(name: _, ty: _, value: _, mutable: _, implicit: _):
+                    return false
+                case assign(name: _, value: _):
+                    return false
+                case for_stmt(var: _, ty: _, iter: _, body: _):
+                    return false
+                case while_stmt(test: _, bound: _, body: _):
+                    return false
+                case expr_stmt(_):
+                    return false
+                case ignore_stmt(value: _, why: _):
+                    return false
+                case todo_stmt:
+                    return false
+                case debug_stmt(_):
+                    return false
+                case pass_stmt:
+                    return false
+
+fn declares(stmts: List[Stmt]) -> Set[Text]:
+    why "The names these statements declare in their own block, including the ones an if/match hands out."
+    out: Set[Text] = std.set.new()
+    for s in stmts:
+        match s.kind:
+            case let_stmt(name: name, ty: _, value: _, mutable: _, implicit: _):
+                out.insert(name)
+            case assign(name: _, value: _):
+                pass
+            case if_stmt(arms: _, else_body: _):
+                pass
+            case match_stmt(scrutinee: _, arms: _, else_body: _):
+                pass
+            case for_stmt(var: _, ty: _, iter: _, body: _):
+                pass
+            case while_stmt(test: _, bound: _, body: _):
+                pass
+            case return_stmt(_):
+                pass
+            case expr_stmt(_):
+                pass
+            case fail_stmt(_):
+                pass
+            case ignore_stmt(value: _, why: _):
+                pass
+            case todo_stmt:
+                pass
+            case debug_stmt(_):
+                pass
+            case pass_stmt:
+                pass
+            case break_stmt:
+                pass
+            case continue_stmt:
+                pass
+        for n in exported_of(s):
+            out.insert(n)
+    return out
+
+fn branches_of(s: Stmt) -> List[List[Stmt]]:
+    out: List[List[Stmt]] = []
+    match s.kind:
+        case if_stmt(arms, else_body):
+            match else_body:
+                case some(eb):
+                    for a in arms:
+                        out.push(a.body)
+                    out.push(eb.body)
+                case none:
+                    pass
+        case match_stmt(scrutinee: _, arms: arms, else_body: else_body):
+            for a in arms:
+                out.push(a.body)
+            match else_body:
+                case some(eb):
+                    out.push(eb.body)
+                case none:
+                    pass
+        case let_stmt(name: _, ty: _, value: _, mutable: _, implicit: _):
+            pass
+        case assign(name: _, value: _):
+            pass
+        case for_stmt(var: _, ty: _, iter: _, body: _):
+            pass
+        case while_stmt(test: _, bound: _, body: _):
+            pass
+        case return_stmt(_):
+            pass
+        case expr_stmt(_):
+            pass
+        case fail_stmt(_):
+            pass
+        case ignore_stmt(value: _, why: _):
+            pass
+        case todo_stmt:
+            pass
+        case debug_stmt(_):
+            pass
+        case pass_stmt:
+            pass
+        case break_stmt:
+            pass
+        case continue_stmt:
+            pass
+    return out
+
+fn exported_of(s: Stmt) -> List[Text]:
+    why "A variable first assigned in every branch of an if/else or match (every branch that goes on) exists after it."
+    live = branches_of(s).filter(fn(b): not diverges(b))
+    if live.is_empty():
+        return []
+    names = declares(live.get(0).unwrap())
+    for b in live.slice(from: 1, to: live.len()):
+        d = declares(b)
+        names = names.intersection(d)
+    return names.to_list().filter(fn(n): n != "_")
+
+fn children(e: Expr) -> List[Expr]:
+    why "The direct subexpressions of an expression (closure bodies included)."
+    match e.kind:
+        case list_lit(items):
+            return items
+        case map_lit(entries):
+            out: List[Expr] = []
+            for en in entries:
+                out.push(en.key)
+                out.push(en.value)
+            return out
+        case field(base: b, name: _):
+            return [b]
+        case call(callee, args):
+            return [callee] ++ args.map(fn(a): a.value)
+        case binary(op: _, left: l, right: r):
+            return [l, r]
+        case index(base: b, key: k):
+            return [b, k]
+        case cond(test: c, then: a, other: b):
+            return [c, a, b]
+        case not_op(x):
+            return [x]
+        case neg(x):
+            return [x]
+        case try_op(x):
+            return [x]
+        case paren(x):
+            return [x]
+        case old_val(x):
+            return [x]
+        case closure(params: _, ret: _, effects: _, body: body):
+            return [body]
+        case int_lit(_):
+            return []
+        case float_lit(_):
+            return []
+        case text_lit(_):
+            return []
+        case bool_lit(_):
+            return []
+        case path(_):
+            return []
+        case result_ref:
+            return []

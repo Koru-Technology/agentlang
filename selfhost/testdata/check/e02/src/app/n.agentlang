@@ -1,0 +1,16 @@
+module app.n
+
+fn secret(a: Int) -> Int:
+    return a
+
+pub fn visible(a: Int) -> Int:
+    return a
+
+pub enum Color:
+    red
+    green
+    blue
+
+pub type Pair:
+    left: Int
+    right: Int

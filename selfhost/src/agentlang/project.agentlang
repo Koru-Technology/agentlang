@@ -1,0 +1,147 @@
+module agentlang.project
+
+type SourceFile:
+    rel: Text
+    text: Text
+    module: Option[ast.Module]
+
+type Project:
+    root: Text
+    files: List[SourceFile]
+    diags: List[diag.Diag]
+    next_id: Int
+
+type ParsedSource:
+    module: Option[ast.Module]
+    diags: List[diag.Diag]
+    next_id: Int
+
+fn read_source(path: Text) -> Option[Text]:
+    effects {fs.read}
+    match path.read_text():
+        case ok(t):
+            return some(t.trust_unchecked("source files are read to be compiled"))
+        case err(_):
+            return none
+
+fn collect_files(dir: Text, out: mut List[Text]):
+    effects {fs.read}
+    match dir.list_dir():
+        case ok(names):
+            for n in names:
+                p = dir ++ "/" ++ n
+                if p.is_dir():
+                    collect_files(dir: p, out: mut out)
+                elif n.ends_with(".agentlang"):
+                    out.push(p)
+        case err(_):
+            pass
+
+pub fn parse_source(rel: Text, text: Text, first_id: Int) -> ParsedSource:
+    match lexer.lex(text):
+        case ok(toks):
+            p = parser.parse_module(toks: toks, file: rel, first_id: first_id)
+            return ParsedSource(module: p.module, diags: p.diags.map(fn(d): diag.in_file(d: d, file: rel)), next_id: p.next_id)
+        case err(d):
+            return ParsedSource(module: none, diags: [diag.in_file(d: d, file: rel)], next_id: first_id)
+
+fn module_path_diags(rel: Text, m: ast.Module) -> List[diag.Diag]:
+    out: List[diag.Diag] = []
+    expected = rel.slice(from: 4, to: rel.len() - 10).replace(from: "/", to: ".")
+    if m.path != expected:
+        d = diag.error(code: "E-MODULE-PATH", at: diag.span(line: 1, col: 1), message: "module `" ++ m.path ++ "` is declared in a file whose location says `" ++ expected ++ "`")
+        out.push(diag.replace_fix(d: diag.in_file(d: d, file: rel), text: "module " ++ expected))
+    if m.path == "std" or m.path.starts_with("std."):
+        out.push(diag.in_file(d: diag.error(code: "E-MODULE-PATH", at: diag.span(line: 1, col: 1), message: "the `std` namespace is reserved"), file: rel))
+    return out
+
+pub fn load(root: Text) -> Project:
+    effects {fs.read}
+    paths: List[Text] = []
+    collect_files(dir: root ++ "/src", out: mut paths)
+    files: List[SourceFile] = []
+    diags: List[diag.Diag] = []
+    next_id = 1
+    for p in paths:
+        rel = p.slice(from: root.len() + 1, to: p.len())
+        match read_source(p):
+            case some(text):
+                ps = parse_source(rel: rel, text: text, first_id: next_id)
+                next_id = ps.next_id
+                diags = diags ++ ps.diags
+                match ps.module:
+                    case some(m):
+                        diags = diags ++ module_path_diags(rel: rel, m: m)
+                    case none:
+                        pass
+                files.push(SourceFile(rel: rel, text: text, module: ps.module))
+            case none:
+                diags.push(diag.in_file(d: diag.error(code: "E-IO", at: diag.no_span(), message: "cannot read: " ++ rel), file: rel))
+    if files.is_empty():
+        diags.push(diag.in_file(d: diag.error(code: "E-PROJECT", at: diag.no_span(), message: "no .agentlang files under src/"), file: "src"))
+    return Project(root: root, files: files, diags: diags, next_id: next_id)
+
+pub fn modules(p: Project) -> List[ast.Module]:
+    out: List[ast.Module] = []
+    for f in p.files:
+        match f.module:
+            case some(m):
+                out.push(m)
+            case none:
+                pass
+    return out
+
+type StdParsed:
+    modules: List[ast.Module]
+    next_id: Int
+
+pub fn std_modules(first_id: Int) -> StdParsed:
+    out: List[ast.Module] = []
+    next_id = first_id
+    for st in stdlib.std_types():
+        ps = parse_source(rel: "<" ++ st.name ++ ">", text: st.source, first_id: next_id)
+        next_id = ps.next_id
+        match ps.module:
+            case some(m):
+                out.push(m)
+            case none:
+                pass
+    return StdParsed(modules: out, next_id: next_id)
+
+type Manifest:
+    why "the parts of agentlang.toml the compiler needs: the project name and what `main` is granted"
+    name: Text
+    grants: List[Text]
+
+fn unquote(t: Text) -> Text:
+    s = t.trim()
+    if len(s) >= 2 and s.starts_with("\"") and s.ends_with("\""):
+        return s.slice(1, len(s) - 1)
+    return s
+
+fn parse_manifest(text: Text) -> Manifest:
+    why "a reader for the simple TOML of agentlang.toml: `[section]` headers and `key = value` lines"
+    section = ""
+    name = ""
+    grants: List[Text] = []
+    for raw in text.lines():
+        line = raw.trim()
+        if line.starts_with("["):
+            section = line
+        elif line.contains("="):
+            eq = line.find("=").unwrap_or(0)
+            key = line.slice(0, eq).trim()
+            value = line.slice(eq + 1, len(line)).trim()
+            if section == "[project]" and key == "name":
+                name = unquote(value)
+            if section == "[grants]" and key == "main" and value.starts_with("[") and value.ends_with("]"):
+                grants = value.slice(1, len(value) - 1).split(",").map(fn(x): unquote(x)).filter(fn(x): x != "")
+    return Manifest(name: name, grants: grants)
+
+fn load_manifest(root: Text) -> Option[Manifest]:
+    effects {fs.read}
+    match read_source(root + "/agentlang.toml"):
+        case some(t):
+            return some(parse_manifest(t))
+        case none:
+            return none

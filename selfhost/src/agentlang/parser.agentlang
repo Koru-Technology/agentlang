@@ -1,0 +1,332 @@
+module agentlang.parser
+
+type P:
+    toks: List[lexer.Token]
+    pos: Int
+    in_ensures: Bool
+    next_id: Int
+
+type Name:
+    text: Text
+    span: diag.Span
+
+type Parsed:
+    module: Option[ast.Module]
+    diags: List[diag.Diag]
+    next_id: Int
+
+const item_starts: List[Text] = ["pub", "fn", "def", "type", "enum", "const", "test", "property"]
+
+const default_while_bound: Int = 1000000
+
+fn new_parser(toks: List[lexer.Token], first_id: Int) -> P:
+    return P(toks: toks, pos: 0, in_ensures: false, next_id: first_id)
+
+fn token_at(p: P, n: Int) -> lexer.Token:
+    return p.toks.get((p.pos + n).min(p.toks.len() - 1)).unwrap()
+
+fn peek(p: P) -> lexer.Tok:
+    return token_at(p: p, n: 0).tok
+
+fn peek_at(p: P, n: Int) -> lexer.Tok:
+    return token_at(p: p, n: n).tok
+
+fn here(p: P) -> diag.Span:
+    return token_at(p: p, n: 0).span
+
+fn is_layout(t: lexer.Tok) -> Bool:
+    return t == lexer.Tok.newline or t == lexer.Tok.indent or t == lexer.Tok.dedent
+
+fn last_line(p: P) -> Int:
+    why "Line of the last consumed non-layout token."
+    i = p.pos
+    while i > 0 bound 100000000:
+        i = i - 1
+        t = p.toks.get(i).unwrap()
+        if not is_layout(t.tok):
+            return t.span.line
+    return 1
+
+fn advance(p: mut P) -> lexer.Token:
+    t = token_at(p: p, n: 0)
+    if p.pos < p.toks.len() - 1:
+        p = P(toks: p.toks, pos: p.pos + 1, in_ensures: p.in_ensures, next_id: p.next_id)
+    return t
+
+fn skip(p: mut P):
+    if p.pos < p.toks.len() - 1:
+        p = P(toks: p.toks, pos: p.pos + 1, in_ensures: p.in_ensures, next_id: p.next_id)
+
+fn set_ensures(p: mut P, on: Bool):
+    p = P(toks: p.toks, pos: p.pos, in_ensures: on, next_id: p.next_id)
+
+fn mk(p: mut P, kind: ast.ExprKind, at: diag.Span) -> ast.Expr:
+    why "A new expression node with the next id."
+    id = p.next_id
+    p = P(toks: p.toks, pos: p.pos, in_ensures: p.in_ensures, next_id: id + 1)
+    return ast.Expr(kind: kind, span: at, id: id)
+
+fn is_sym(p: P, s: Text) -> Bool:
+    return peek(p) == lexer.Tok.sym(s)
+
+fn is_sym_at(p: P, n: Int, s: Text) -> Bool:
+    return peek_at(p: p, n: n) == lexer.Tok.sym(s)
+
+fn is_word(p: P, w: Text) -> Bool:
+    return peek(p) == lexer.Tok.ident(w)
+
+fn is_word_at(p: P, n: Int, w: Text) -> Bool:
+    return peek_at(p: p, n: n) == lexer.Tok.ident(w)
+
+fn word_at(p: P, n: Int) -> Text:
+    match peek_at(p: p, n: n):
+        case lexer.Tok.ident(w):
+            return w
+        case lexer.Tok.int_lit(_):
+            return ""
+        case lexer.Tok.float_lit(_):
+            return ""
+        case lexer.Tok.text_lit(_):
+            return ""
+        case lexer.Tok.fstr(_):
+            return ""
+        case lexer.Tok.sym(_):
+            return ""
+        case lexer.Tok.newline:
+            return ""
+        case lexer.Tok.indent:
+            return ""
+        case lexer.Tok.dedent:
+            return ""
+        case lexer.Tok.eof:
+            return ""
+
+fn is_ident_at(p: P, n: Int) -> Bool:
+    match peek_at(p: p, n: n):
+        case lexer.Tok.ident(_):
+            return true
+        case lexer.Tok.int_lit(_):
+            return false
+        case lexer.Tok.float_lit(_):
+            return false
+        case lexer.Tok.text_lit(_):
+            return false
+        case lexer.Tok.fstr(_):
+            return false
+        case lexer.Tok.sym(_):
+            return false
+        case lexer.Tok.newline:
+            return false
+        case lexer.Tok.indent:
+            return false
+        case lexer.Tok.dedent:
+            return false
+        case lexer.Tok.eof:
+            return false
+
+fn at_line_end(p: P, n: Int) -> Bool:
+    t = peek_at(p: p, n: n)
+    return t == lexer.Tok.newline or t == lexer.Tok.dedent or t == lexer.Tok.eof
+
+fn err_expected(p: P, what: Text) -> diag.Diag:
+    t = peek(p)
+    desc = lexer.describe(t)
+    d = diag.with_found(d: diag.with_expected(d: diag.error(code: "E-SYNTAX", at: here(p), message: "expected " ++ what ++ ", found " ++ desc), text: what), text: desc)
+    if t == lexer.Tok.sym("{") and what.contains(":"):
+        return diag.note(d: d, text: "blocks are not braces: end the line with `:` and indent the block by 4 spaces")
+    if t == lexer.Tok.ident("if"):
+        return diag.note(d: d, text: "there are no conditional expressions: use an `if` statement that assigns a `var` or returns")
+    if t == lexer.Tok.ident("then") or t == lexer.Tok.ident("do"):
+        return diag.replace_fix(d: d, text: ":")
+    if t == lexer.Tok.ident("for"):
+        return diag.note(d: d, text: "no comprehensions: use a `for` loop, or xs.map(fn(x): ...) / xs.filter(fn(x): ...)")
+    if t == lexer.Tok.sym("=") and what.contains(":"):
+        return diag.note(d: d, text: "equality is `==`")
+    return d
+
+fn expect_sym(p: mut P, s: Text) -> Result[diag.Span, diag.Diag]:
+    if is_sym(p: p, s: s):
+        return ok(advance(p: mut p).span)
+    return err(err_expected(p: p, what: "`" ++ s ++ "`"))
+
+fn expect_word(p: mut P, w: Text) -> Result[diag.Span, diag.Diag]:
+    if is_word(p: p, w: w):
+        return ok(advance(p: mut p).span)
+    return err(err_expected(p: p, what: "`" ++ w ++ "`"))
+
+fn ident(p: mut P, what: Text) -> Result[Name, diag.Diag]:
+    match peek(p):
+        case lexer.Tok.ident(s):
+            return ok(Name(text: s, span: advance(p: mut p).span))
+        case lexer.Tok.int_lit(_):
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.float_lit(_):
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.text_lit(_):
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.fstr(_):
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.sym(_):
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.newline:
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.indent:
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.dedent:
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.eof:
+            return err(err_expected(p: p, what: what))
+
+fn plain_ident(p: mut P, what: Text) -> Result[Name, diag.Diag]:
+    n = ident(p: mut p, what: what)?
+    if lexer.is_keyword(n.text) and n.text != "result" and n.text != "why":
+        return err(diag.error(code: "E-SYNTAX", at: n.span, message: "`" ++ n.text ++ "` is a keyword and cannot be used as " ++ what))
+    return ok(n)
+
+fn end_line(p: mut P) -> Result[Unit, diag.Diag]:
+    t = peek(p)
+    if t == lexer.Tok.newline:
+        skip(p: mut p)
+        return diag.ok_unit()
+    if t == lexer.Tok.eof or t == lexer.Tok.dedent:
+        return diag.ok_unit()
+    return err(err_expected(p: p, what: "end of line (one statement per line)"))
+
+fn skip_newlines(p: mut P):
+    while peek(p) == lexer.Tok.newline bound 100000000:
+        skip(p: mut p)
+
+fn text_lit(p: mut P, what: Text) -> Result[Text, diag.Diag]:
+    match peek(p):
+        case lexer.Tok.text_lit(s):
+            skip(p: mut p)
+            return ok(s)
+        case lexer.Tok.ident(_):
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.int_lit(_):
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.float_lit(_):
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.fstr(_):
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.sym(_):
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.newline:
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.indent:
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.dedent:
+            return err(err_expected(p: p, what: what))
+        case lexer.Tok.eof:
+            return err(err_expected(p: p, what: what))
+
+fn skip_legacy_id(p: mut P):
+    why "Old-style `id:abc123` after an item name: accepted and dropped."
+    if is_word(p: p, w: "id") and is_sym_at(p: p, n: 1, s: ":") and is_ident_at(p: p, n: 2):
+        skip(p: mut p)
+        skip(p: mut p)
+        skip(p: mut p)
+
+fn recover(p: mut P):
+    why "Skip to the next line that starts a top-level item at column 1."
+    while peek(p) != lexer.Tok.eof bound 100000000:
+        t = token_at(p: p, n: 0)
+        prev = p.toks.get((p.pos - 1).max(0)).unwrap().tok
+        if p.pos > 0 and t.span.col == 1 and item_starts.contains(word_at(p: p, n: 0)) and (prev == lexer.Tok.newline or prev == lexer.Tok.dedent):
+            return
+        skip(p: mut p)
+
+fn dotted(p: mut P, what: Text) -> Result[Name, diag.Diag]:
+    first = ident(p: mut p, what: what)?
+    parts = [first.text]
+    while is_sym(p: p, s: ".") bound 100000000:
+        skip(p: mut p)
+        n = ident(p: mut p, what: what)?
+        parts.push(n.text)
+    return ok(Name(text: parts.join("."), span: first.span))
+
+fn parse_tparams(p: mut P) -> Result[List[Text], diag.Diag]:
+    out: List[Text] = []
+    if is_sym(p: p, s: "["):
+        skip(p: mut p)
+        done = false
+        while not done bound 100000000:
+            n = ident(p: mut p, what: "type parameter")?
+            out.push(n.text)
+            if is_sym(p: p, s: ","):
+                skip(p: mut p)
+            else:
+                ignore(value: expect_sym(p: mut p, s: "]")?, why: "only the error matters")
+                done = true
+    return ok(out)
+
+fn open_block(p: mut P, what: Text) -> Result[Unit, diag.Diag]:
+    why "`:` NEWLINE INDENT: the start of an indented block."
+    if not is_sym(p: p, s: ":"):
+        d = err_expected(p: p, what: "`:` at the end of the " ++ what ++ " line")
+        if is_word(p: p, w: "then") or is_word(p: p, w: "do") or is_sym(p: p, s: "{"):
+            return err(diag.replace_fix(d: d, text: ":"))
+        return err(d)
+    skip(p: mut p)
+    if peek(p) != lexer.Tok.newline:
+        return err(err_expected(p: p, what: "end of line after `:` (the block goes on the following lines, indented)"))
+    skip(p: mut p)
+    skip_newlines(p: mut p)
+    if peek(p) != lexer.Tok.indent:
+        return err(diag.note(d: diag.error(code: "E-INDENT", at: here(p), message: "expected an indented block after the " ++ what ++ " line"), text: "indent the block by 4 spaces"))
+    skip(p: mut p)
+    return diag.ok_unit()
+
+fn close_block(p: mut P):
+    why "Consume the Dedent closing a block (or accept end of file)."
+    skip_newlines(p: mut p)
+    if peek(p) == lexer.Tok.dedent:
+        skip(p: mut p)
+
+fn at_block_end(p: P) -> Bool:
+    return peek(p) == lexer.Tok.dedent or peek(p) == lexer.Tok.eof
+
+fn parse_module(toks: List[lexer.Token], file: Text, first_id: Int) -> Parsed:
+    p = new_parser(toks: toks, first_id: first_id)
+    diags: List[diag.Diag] = []
+    skip_newlines(p: mut p)
+    if not is_word(p: p, w: "module"):
+        d = diag.with_expected(d: diag.error(code: "E-SYNTAX", at: here(p), message: "the first line of a file must be `module <path>`, matching the file location"), text: "module ...")
+        return Parsed(module: none, diags: [d], next_id: p.next_id)
+    skip(p: mut p)
+    path = ""
+    match dotted(p: mut p, what: "module path"):
+        case ok(n):
+            path = n.text
+        case err(d):
+            return Parsed(module: none, diags: [d], next_id: p.next_id)
+    match end_line(p: mut p):
+        case ok(_):
+            pass
+        case err(d):
+            return Parsed(module: none, diags: [d], next_id: p.next_id)
+    items: List[ast.Item] = []
+    while peek(p) != lexer.Tok.eof bound 100000000:
+        skip_newlines(p: mut p)
+        t = peek(p)
+        if t == lexer.Tok.eof:
+            pass
+        elif t == lexer.Tok.dedent:
+            skip(p: mut p)
+        elif t == lexer.Tok.indent:
+            diags.push(diag.error(code: "E-INDENT", at: here(p), message: "unexpected indentation: top-level items start at column 1"))
+            skip(p: mut p)
+            recover(p: mut p)
+        else:
+            match pitem.parse_item(p: mut p):
+                case ok(it):
+                    items.push(it)
+                case err(d):
+                    diags.push(d)
+                    recover(p: mut p)
+    line_count = (p.toks.last().unwrap().span.line - 1).max(0)
+    m = ast.Module(path: path, file: file, items: items, line_count: line_count)
+    return Parsed(module: some(m), diags: diags, next_id: p.next_id)
+
+fn set_next_id(p: mut P, n: Int):
+    p = P(toks: p.toks, pos: p.pos, in_ensures: p.in_ensures, next_id: n)

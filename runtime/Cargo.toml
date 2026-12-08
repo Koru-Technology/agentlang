@@ -1,0 +1,8 @@
+[package]
+name = "agentlang_rt"
+version = "0.1.0"
+edition = "2021"
+description = "Agentlang runtime: values, std natives and operator semantics, shared by the interpreter and compiled programs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }

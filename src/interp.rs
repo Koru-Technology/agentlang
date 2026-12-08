@@ -4,26 +4,28 @@ use crate::ast::*;
 use crate::check::Globals;
 use crate::diag::Span;
 use crate::types::{Ty, OPTION, RESULT};
-use crate::value::{Closure, Value};
+use crate::value::{ClosureObj, Value};
+pub use agentlang_rt::{Exc, Host, RtErr};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-#[derive(Clone, Debug)]
-pub struct RtErr {
-    pub msg: String,
-    pub span: Span,
-    pub func: String,
-    pub trace: Vec<String>,
-}
-
-pub enum Exc {
-    Fail(RtErr),
-    /// `?` propagation: the value to return from the current function
-    Prop(Value),
-}
-
 type R<T> = Result<T, Exc>;
+
+/// A closure made by the interpreter: the body is evaluated in the captured environment.
+#[derive(Clone, Debug)]
+pub struct Closure {
+    pub params: Vec<String>,
+    pub body: Rc<Expr>,
+    pub env: Vec<(String, Value)>,
+    pub fn_path: String,
+}
+
+impl ClosureObj for Closure {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
 
 enum Flow {
     Next,
@@ -218,11 +220,17 @@ impl<'a> Interp<'a> {
         if crate::stdlib::find(path).is_some() {
             let fi = self.g.fns.get(path).unwrap();
             let order: Vec<String> = fi.params.iter().map(|p| p.0.clone()).collect();
+            // move the arguments in (no clone): a `mut` argument must stay uniquely owned so that
+            // in-place changes do not copy the whole collection
+            let mut args = args;
             let mut vals: Vec<Value> = order
                 .iter()
-                .map(|n| args.iter().find(|(a, _)| a == n).map(|x| x.1.clone()).unwrap_or(Value::Unit))
+                .map(|n| match args.iter().position(|(a, _)| a == n) {
+                    Some(i) => std::mem::take(&mut args[i].1),
+                    None => Value::Unit,
+                })
                 .collect();
-            let r = crate::natives::call(self, path, &mut vals, span)?;
+            let r = agentlang_rt::natives::call(self, path, &mut vals, span)?;
             let back = order.into_iter().zip(vals.into_iter()).collect();
             return Ok((r, back));
         }
@@ -236,10 +244,15 @@ impl<'a> Interp<'a> {
         self.depth += 1;
         let saved_base = self.base;
         let start = self.env.len();
+        let mut args = args;
         for p in &fd.params {
-            let v = args.iter().find(|(n, _)| *n == p.name).map(|x| x.1.clone()).unwrap_or(Value::Unit);
+            let v = match args.iter().position(|(n, _)| *n == p.name) {
+                Some(i) => std::mem::take(&mut args[i].1),
+                None => Value::Unit,
+            };
             self.env.push((p.name.clone(), v));
         }
+        drop(args);
         self.base = start;
         self.stack.push((path.to_string(), span));
         let res = self.run_body(fd);
@@ -350,6 +363,10 @@ impl<'a> Interp<'a> {
                 Ok(self.call_function(&path, named, span)?.0)
             }
             Value::Closure(c) => {
+                let c = match c.as_any().downcast_ref::<Closure>() {
+                    Some(c) => c,
+                    None => return self.fail("value is not a function", span),
+                };
                 self.tick(span)?;
                 if self.depth >= MAX_DEPTH {
                     return self.fail("call depth limit exceeded", span);
@@ -619,14 +636,13 @@ impl<'a> Interp<'a> {
             ExprKind::Call { callee, args } => self.eval_call(callee, args, e.span),
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e.span),
             ExprKind::Not(x) => Ok(Value::Bool(!self.eval(x)?.as_bool())),
-            ExprKind::Neg(x) => match self.eval(x)? {
-                Value::Int(i) => match i.checked_neg() {
-                    Some(v) => Ok(Value::Int(v)),
-                    None => self.fail("integer overflow in negation", e.span),
-                },
-                Value::Float(f) => Ok(Value::Float(-f)),
-                _ => self.fail("bad negation", e.span),
-            },
+            ExprKind::Neg(x) => {
+                let v = self.eval(x)?;
+                match agentlang_rt::ops::neg(v) {
+                    Ok(v) => Ok(v),
+                    Err(m) => self.fail(m, e.span),
+                }
+            }
             ExprKind::Try(x) => {
                 let v = self.eval(x)?;
                 if let Value::Variant(var) = &v {
@@ -685,7 +701,7 @@ impl<'a> Interp<'a> {
 
     fn field(&self, v: &Value, f: &str, span: Span) -> R<Value> {
         match v {
-            Value::Rec(r) => match r.1.iter().find(|(n, _)| n == f) {
+            Value::Rec(r) => match r.1.iter().find(|(n, _)| *n == f) {
                 Some((_, x)) => Ok(x.clone()),
                 None => self.fail(format!("no field {}", f), span),
             },
@@ -704,6 +720,16 @@ impl<'a> Interp<'a> {
         let full = segs.join(".");
         if let Some(e) = self.consts.get(&full).copied() {
             return self.eval(e);
+        }
+        // a constant followed by field reads
+        for k in (1..segs.len()).rev() {
+            if let Some(e) = self.consts.get(&segs[..k].join(".")).copied() {
+                let mut v = self.eval(e)?;
+                for f in &segs[k..] {
+                    v = self.field(&v, f, span)?;
+                }
+                return Ok(v);
+            }
         }
         match full.as_str() {
             "std.float.pi" => return Ok(Value::Float(std::f64::consts::PI)),
@@ -784,10 +810,10 @@ impl<'a> Interp<'a> {
             }
         }
         if let Some(r) = self.g.records.get(&full) {
-            let fields: Vec<(String, Value)> = r
+            let fields: Vec<(crate::value::Name, Value)> = r
                 .fields
                 .iter()
-                .map(|(n, _)| (n.clone(), vals.iter().find(|(a, _)| a == n).map(|x| x.1.clone()).unwrap_or(Value::Unit)))
+                .map(|(n, _)| (crate::value::intern(n), vals.iter().find(|(a, _)| a == n).map(|x| x.1.clone()).unwrap_or(Value::Unit)))
                 .collect();
             if self.contracts {
                 if let Some(td) = self.records.get(&full).copied() {
@@ -795,7 +821,7 @@ impl<'a> Interp<'a> {
                         let start = self.env.len();
                         let saved = self.base;
                         for (n, v) in &fields {
-                            self.env.push((n.clone(), v.clone()));
+                            self.env.push((n.to_string(), v.clone()));
                         }
                         self.base = start;
                         let mut failed = None;
@@ -816,13 +842,13 @@ impl<'a> Interp<'a> {
                         self.env.truncate(start);
                         self.base = saved;
                         if let Some(f) = failed {
-                            let shown = Value::Rec(Rc::new((full.clone(), fields.clone()))).show();
+                            let shown = Value::Rec(Rc::new((crate::value::intern(&full), fields.clone()))).show();
                             return self.fail(format!("invariant `{}` violated by {}", f, shown), span);
                         }
                     }
                 }
             }
-            return Ok(Value::Rec(Rc::new((full, fields))));
+            return Ok(Value::Rec(Rc::new((crate::value::intern(&full), fields))));
         }
         if segs.len() >= 2 {
             let ep = segs[..segs.len() - 1].join(".");
@@ -831,7 +857,7 @@ impl<'a> Interp<'a> {
                 if let Some((_, fs)) = en.variants.iter().find(|(n, _)| n == vn) {
                     let fields = fs
                         .iter()
-                        .map(|(n, _)| (n.clone(), vals.iter().find(|(a, _)| a == n).map(|x| x.1.clone()).unwrap_or(Value::Unit)))
+                        .map(|(n, _)| (crate::value::intern(n), vals.iter().find(|(a, _)| a == n).map(|x| x.1.clone()).unwrap_or(Value::Unit)))
                         .collect();
                     return Ok(Value::variant(&ep, vn, fields));
                 }
@@ -856,69 +882,20 @@ impl<'a> Interp<'a> {
         }
         let a = self.eval(l)?;
         let b = self.eval(r)?;
-        let overflow = |s: &Self| s.fail::<Value>(format!("integer overflow in `{}`", op.text()), span);
-        match op {
-            Eq => Ok(Value::Bool(a == b)),
-            Ne => Ok(Value::Bool(a != b)),
-            Lt | Le | Gt | Ge => {
-                let o = match (&a, &b) {
-                    (Value::Float(x), Value::Float(y)) => x.partial_cmp(y),
-                    _ => Some(a.cmp(&b)),
-                };
-                let res = match o {
-                    None => false,
-                    Some(o) => match op {
-                        Lt => o.is_lt(),
-                        Le => o.is_le(),
-                        Gt => o.is_gt(),
-                        _ => o.is_ge(),
-                    },
-                };
-                Ok(Value::Bool(res))
-            }
-            Concat => match (a, b) {
-                (Value::Text(x), Value::Text(y)) => Ok(Value::text(&format!("{}{}", x, y))),
-                (Value::List(x), Value::List(y)) => {
-                    let mut v = x.as_ref().clone();
-                    v.extend(y.iter().cloned());
-                    Ok(Value::List(Rc::new(v)))
-                }
-                _ => self.fail("bad ++", span),
-            },
-            _ => match (a, b) {
-                (Value::Int(x), Value::Int(y)) => {
-                    let r = match op {
-                        Add => x.checked_add(y),
-                        Sub => x.checked_sub(y),
-                        Mul => x.checked_mul(y),
-                        IntDiv => {
-                            if y == 0 {
-                                return self.fail("division by zero in `div`", span);
-                            }
-                            x.checked_div(y).map(|q| if (x % y != 0) && ((x < 0) != (y < 0)) { q - 1 } else { q })
-                        }
-                        Mod => {
-                            if y == 0 {
-                                return self.fail("division by zero in `mod`", span);
-                            }
-                            x.checked_rem(y).map(|m| if m != 0 && ((m < 0) != (y < 0)) { m + y } else { m })
-                        }
-                        _ => None,
-                    };
-                    match r {
-                        Some(v) => Ok(Value::Int(v)),
-                        None => overflow(self),
-                    }
-                }
-                (Value::Float(x), Value::Float(y)) => Ok(Value::Float(match op {
-                    Add => x + y,
-                    Sub => x - y,
-                    Mul => x * y,
-                    Div => x / y,
-                    _ => return self.fail("bad float op", span),
-                })),
-                _ => self.fail("bad arithmetic operands", span),
-            },
+        match agentlang_rt::ops::binary(op.text(), a, b) {
+            Ok(v) => Ok(v),
+            Err(m) => self.fail(m, span),
+        }
+    }
+
+    /// A path used by std.fs: examples and tests read relative to the project root (hermetic);
+    /// a program started with `agentlang run` reads relative to the working directory, as any
+    /// command-line program does.
+    pub fn fs_path(&self, p: &str) -> PathBuf {
+        if self.caps.test_mode {
+            self.root.join(p)
+        } else {
+            PathBuf::from(p)
         }
     }
 
@@ -979,14 +956,14 @@ impl<'a> Interp<'a> {
             Ty::Named(p, args) => {
                 if let Some(rec) = self.g.records.get(p).cloned() {
                     let map: HashMap<String, Ty> = rec.tparams.iter().cloned().zip(args.iter().cloned()).collect();
-                    let fields = rec.fields.iter().map(|(n, ft)| (n.clone(), self.gen(&subst(ft, &map), size / 2 + 1))).collect();
-                    return Value::Rec(Rc::new((p.clone(), fields)));
+                    let fields = rec.fields.iter().map(|(n, ft)| (crate::value::intern(n), self.gen(&subst(ft, &map), size / 2 + 1))).collect();
+                    return Value::Rec(Rc::new((crate::value::intern(p), fields)));
                 }
                 if let Some(en) = self.g.enums.get(p).cloned() {
                     let map: HashMap<String, Ty> = en.tparams.iter().cloned().zip(args.iter().cloned()).collect();
                     let k = (r % en.variants.len() as u64) as usize;
                     let (vn, fs) = &en.variants[k];
-                    let fields = fs.iter().map(|(n, ft)| (n.clone(), self.gen(&subst(ft, &map), size / 2 + 1))).collect();
+                    let fields = fs.iter().map(|(n, ft)| (crate::value::intern(n), self.gen(&subst(ft, &map), size / 2 + 1))).collect();
                     return Value::variant(p, vn, fields);
                 }
                 Value::Unit
@@ -1031,9 +1008,9 @@ impl<'a> Interp<'a> {
                     let mut fields = vec![];
                     for (n, ft) in &rec.fields {
                         let fj = o.get(n).ok_or_else(|| format!("missing field {}", n))?;
-                        fields.push((n.clone(), self.from_json(fj, &subst(ft, &map))?));
+                        fields.push((crate::value::intern(n), self.from_json(fj, &subst(ft, &map))?));
                     }
-                    Value::Rec(Rc::new((p.clone(), fields)))
+                    Value::Rec(Rc::new((crate::value::intern(p), fields)))
                 } else if let Some(en) = self.g.enums.get(p) {
                     let vn = o.get("$variant").and_then(|x| x.as_str()).ok_or("enum value needs $variant")?;
                     let map: HashMap<String, Ty> = en.tparams.iter().cloned().zip(args.iter().cloned()).collect();
@@ -1041,7 +1018,7 @@ impl<'a> Interp<'a> {
                     let mut fields = vec![];
                     for (n, ft) in fs {
                         let fj = o.get(n).ok_or_else(|| format!("missing field {}", n))?;
-                        fields.push((n.clone(), self.from_json(fj, &subst(ft, &map))?));
+                        fields.push((crate::value::intern(n), self.from_json(fj, &subst(ft, &map))?));
                     }
                     Value::variant(p, vn, fields)
                 } else {
@@ -1062,5 +1039,43 @@ pub fn subst(t: &Ty, map: &HashMap<String, Ty>) -> Ty {
         Ty::Map(k, v) => Ty::Map(Box::new(subst(k, map)), Box::new(subst(v, map))),
         Ty::Named(p, a) => Ty::Named(p.clone(), a.iter().map(|x| subst(x, map)).collect()),
         _ => t.clone(),
+    }
+}
+
+impl<'a> Host for Interp<'a> {
+    fn exc(&self, msg: String, span: Span) -> Exc {
+        match self.fail::<()>(msg, span) {
+            Err(e) => e,
+            Ok(()) => unreachable!(),
+        }
+    }
+    fn apply(&mut self, f: &Value, args: Vec<Value>, span: Span) -> R<Value> {
+        Interp::apply(self, f, args, span)
+    }
+    fn need(&self, label: &str, span: Span) -> R<()> {
+        Interp::need(self, label, span)
+    }
+    fn test_mode(&self) -> bool {
+        self.caps.test_mode
+    }
+    fn print_line(&mut self, s: String) {
+        if self.caps.test_mode {
+            self.out.push(s);
+        } else {
+            println!("{}", s);
+        }
+    }
+    fn flush(&mut self) {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+    }
+    fn next_rand(&mut self) -> u64 {
+        Interp::next_rand(self)
+    }
+    fn fs_path(&self, p: &str) -> PathBuf {
+        Interp::fs_path(self, p)
+    }
+    fn args(&self) -> &[String] {
+        &self.test_args
     }
 }

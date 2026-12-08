@@ -20,6 +20,8 @@ const PRIMITIVES: &[&str] = &["Int", "Float", "Bool", "Text", "Bytes", "Unit", "
 
 pub struct Names {
     values: HashSet<String>,
+    /// constants (project and std): a path may continue past one with fields or a method
+    consts: HashSet<String>,
     types: HashSet<String>,
     /// variant path -> field names
     variants: HashMap<String, Vec<String>>,
@@ -30,12 +32,13 @@ pub struct Names {
 
 impl Names {
     pub fn build(project: &[&Module], std_mods: &[Module]) -> Names {
-        let mut n = Names { values: HashSet::new(), types: HashSet::new(), variants: HashMap::new(), project_modules: vec![], module_variants: HashMap::new() };
+        let mut n = Names { values: HashSet::new(), consts: HashSet::new(), types: HashSet::new(), variants: HashMap::new(), project_modules: vec![], module_variants: HashMap::new() };
         for sf in stdlib::STD_FNS {
             n.values.insert(sf.path.to_string());
         }
         for (p, _, _) in stdlib::STD_CONSTS {
             n.values.insert(p.to_string());
+            n.consts.insert(p.to_string());
         }
         for p in stdlib::STD_OPAQUE {
             n.types.insert(p.to_string());
@@ -45,8 +48,12 @@ impl Names {
             for it in &m.items {
                 let path = format!("{}.{}", m.path, it.name());
                 match it {
-                    Item::Fn(_) | Item::Const(_) => {
+                    Item::Fn(_) => {
                         n.values.insert(path);
+                    }
+                    Item::Const(_) => {
+                        n.values.insert(path.clone());
+                        n.consts.insert(path);
                     }
                     Item::Type(_) => {
                         n.values.insert(path.clone());
@@ -82,7 +89,30 @@ impl Names {
     }
 
     /// Qualify a value path (a function, constant, record constructor or variant), if it can be.
+    /// A constant may be followed by field reads and a method: `limits.max_len`, `words.contains(w)`.
     pub fn value(&self, segs: &[String], module: &str) -> Option<Vec<String>> {
+        if let Some(q) = self.value_exact(segs, module) {
+            return Some(q);
+        }
+        if self.values.contains(&segs.join(".")) {
+            return None;
+        }
+        for k in (1..segs.len()).rev() {
+            let head = &segs[..k];
+            let q = match self.value_exact(head, module) {
+                Some(q) => q,
+                None => head.to_vec(),
+            };
+            if self.consts.contains(&q.join(".")) {
+                let mut out = q;
+                out.extend(segs[k..].iter().cloned());
+                return if out == segs { None } else { Some(out) };
+            }
+        }
+        None
+    }
+
+    fn value_exact(&self, segs: &[String], module: &str) -> Option<Vec<String>> {
         let full = segs.join(".");
         let known = |p: &str| self.values.contains(p);
         let split = |p: String| p.split('.').map(|x| x.to_string()).collect::<Vec<_>>();

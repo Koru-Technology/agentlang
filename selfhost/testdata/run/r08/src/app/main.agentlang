@@ -1,0 +1,30 @@
+module app.main
+
+fn halve(n: Int) -> Result[Int, Text]:
+    if n % 2 == 1:
+        return err("odd: " + str(n))
+    return ok(n // 2)
+
+fn main_logic() -> Result[Int, Text]:
+    a = halve(8)?
+    b = halve(a)?
+    c = halve(b + 1)?
+    return ok(c)
+
+pub fn main() -> Result[Unit, Text]:
+    for a in std.env.args():
+        print("arg " + a.trust_unchecked("test"))
+    match main_logic():
+        case ok(v):
+            print("ok " + str(v))
+        case err(e):
+            print("err " + e)
+    path = "out.txt"
+    ignore(value: path.write_text("hello file"), why: "test")
+    match path.read_text():
+        case ok(t):
+            print(t.trust_unchecked("test"))
+        case err(_):
+            print("no file")
+    ignore(value: path.delete(), why: "test")
+    return err("bad ending")

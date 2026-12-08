@@ -1,0 +1,117 @@
+module app.main
+
+pub type Point:
+    x: Int
+    y: Int
+
+pub type Range:
+    lo: Int
+    hi: Int
+    invariant lo <= hi
+
+pub enum Shape:
+    circle(radius: Float)
+    rect(width: Float, height: Float)
+    dot
+
+const origin: Point = Point(x: 0, y: 0)
+const names: List[Text] = ["ann", "bob", "cy"]
+
+fn area(s: Shape) -> Float:
+    match s:
+        case circle(r):
+            return 3.0 * r * r
+        case rect(w, h):
+            return w * h
+        case _:
+            return 0.0
+
+fn fib(n: Int) -> Int:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+fn add_all(xs: mut List[Int], n: Int):
+    for i in 0..<n:
+        xs.push(i * i)
+
+fn parse_sum(ts: List[Text]) -> Result[Int, Text]:
+    total = 0
+    for t in ts:
+        total = total + int(t)?
+    return ok(total)
+
+fn first_big(xs: List[Int]) -> Option[Int]:
+    for x in xs:
+        if x > 10:
+            return some(x)
+    return none
+
+fn grade(n: Int) -> Text:
+    match n:
+        case 1:
+            return "one"
+        case 2:
+            return "two"
+        case _:
+            return "many"
+
+fn ints(xs: List[Int]) -> Text:
+    return "[" + xs.map(fn(x): str(x)).join(", ") + "]"
+
+fn opt(o: Option[Int]) -> Text:
+    match o:
+        case some(v):
+            return "some " + str(v)
+        case none:
+            return "none"
+
+fn res(r: Result[Int, Text]) -> Text:
+    match r:
+        case ok(v):
+            return "ok " + str(v)
+        case err(e):
+            return "err " + e
+
+fn describe(p: Point) -> Text:
+    return "(" + str(p.x) + ", " + str(p.y) + ")"
+
+pub fn main():
+    print(str(7 // 2) + " " + str(-7 // 2) + " " + str(7 % 3) + " " + str(-7 % 3))
+    print(str(1.5 + 2.25) + " " + str(10.0 / 4.0) + " " + str(0.1 + 0.2))
+    print(str(fib(20)))
+    xs: List[Int] = []
+    add_all(mut xs, 5)
+    print(ints(xs))
+    print(ints(xs.map(fn(x): x * 2).filter(fn(x): x > 4)))
+    k = 3
+    print(ints(xs.map(fn(x): x + k)))
+    print(res(parse_sum(["1", "2", "3"])) + " " + res(parse_sum(["1", "x"])))
+    print(opt(first_big([1, 20, 30])) + " " + opt(first_big([1])))
+    print(grade(1) + grade(2) + grade(9))
+    print(str(area(Shape.circle(radius: 2.0))) + " " + str(area(Shape.rect(width: 2.0, height: 3.5))) + " " + str(area(Shape.dot)))
+    print(describe(origin) + " " + names.join(","))
+    m = {"b": 2, "a": 1}
+    m["c"] = 3
+    print(m.keys().join(",") + " " + ints(m.values()) + " " + opt(m.get("z")))
+    s = set.from_list([3, 1, 2, 3])
+    print(ints(s.to_list()) + " " + str(len(s)))
+    t = "héllo wörld"
+    print(t.upper() + " " + str(len(t)) + " " + t.slice(1, 4) + " " + t.split(" ").join("|"))
+    print("quote \" backslash \\ tab\tend")
+    words = ["pear", "fig", "apple"]
+    print(words.sort().join(",") + " " + words.sort_by(fn(w): len(w)).join(","))
+    total = 0
+    i = 0
+    while i < 10 bound 100:
+        i = i + 1
+        if i % 2 == 0:
+            continue
+        if i > 7:
+            break
+        total = total + i
+    print("total " + str(total))
+    r = Range(lo: 1, hi: 5)
+    print(str(r.hi - r.lo) + " " + str(1 if r.lo > 0 else 2))
+    print(str(xs.fold(0, fn(a, b): a + b)) + " " + str(xs.any(fn(x): x == 9)))
+    print(ints([1, 2] ++ [3]) + " " + str(std.int.max_value))

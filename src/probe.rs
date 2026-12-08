@@ -459,7 +459,7 @@ fn mutations(v: &Value, lits: &Lits, depth: u32) -> Vec<(String, Value)> {
         Value::Bool(b) => vec![("flip".into(), Value::Bool(!b))],
         // an enum value without fields: every other variant of it
         Value::Variant(x) if x.2.is_empty() => ENUMS.with(|e| {
-            e.borrow().get(&x.0).map(|vs| vs.iter().filter(|n| **n != x.1).map(|n| (format!("variant {}", n), Value::variant(&x.0, n, vec![]))).collect()).unwrap_or_default()
+            e.borrow().get(x.0).map(|vs| vs.iter().filter(|n| **n != x.1).map(|n| (format!("variant {}", n), Value::variant(&x.0, n, vec![]))).collect()).unwrap_or_default()
         }),
         Value::Text(s) => {
             let mut ts = text_mutations(s);
@@ -563,7 +563,7 @@ fn mutations(v: &Value, lits: &Lits, depth: u32) -> Vec<(String, Value)> {
             let mut o = vec![];
             for (i, (fname, fv)) in x.2.iter().enumerate() {
                 for (k, m) in mutations(fv, lits, depth + 1).into_iter().take(3) {
-                    let mut fields: Vec<(String, Value)> = x.2.clone();
+                    let mut fields: Vec<(crate::value::Name, Value)> = x.2.clone();
                     fields[i].1 = m;
                     o.push((format!("{} {}", fname, k), Value::variant(&x.0, &x.1, fields)));
                 }

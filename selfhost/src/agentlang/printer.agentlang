@@ -1,0 +1,489 @@
+module agentlang.printer
+
+const indent_unit: Text = "    "
+
+fn fmt_float(f: Float) -> Text:
+    return f.to_text()
+
+fn quote(s: Text) -> Text:
+    out = "\""
+    for c in s.chars():
+        if c == "\"":
+            out = out ++ "\\\""
+        elif c == "\\":
+            out = out ++ "\\\\"
+        elif c == "\n":
+            out = out ++ "\\n"
+        elif c == "\t":
+            out = out ++ "\\t"
+        else:
+            out = out ++ c
+    return out ++ "\""
+
+fn type_str(t: ast.TypeExpr) -> Text:
+    match t:
+        case ast.TypeExpr.named(path: path, args: args, span: _):
+            if args.is_empty():
+                return path
+            return path ++ "[" ++ args.map(fn(a): type_str(a)).join(", ") ++ "]"
+        case ast.TypeExpr.func(params: params, ret: ret, effects: effs, span: _):
+            ps = params.map(fn(p): p.name ++ ": " ++ type_str(p.ty)).join(", ")
+            return "fn(" ++ ps ++ ") -> " ++ type_str(ret) ++ effects_suffix(effs)
+
+fn effects_suffix(effs: List[Text]) -> Text:
+    why "` effects {a, b}` for a non-empty set; empty (pure) is the default and is not printed."
+    if effs.is_empty():
+        return ""
+    return " effects " ++ effects_str(effs)
+
+fn effect_key(e: Text) -> Text:
+    return ("1" if is_effect_var(e) else "0") ++ e
+
+fn effects_str(effs: List[Text]) -> Text:
+    why "Canonical order: labels sorted, then effect variables sorted"
+    return "{" ++ effs.sort_by(fn(e): effect_key(e)).unique().join(", ") ++ "}"
+
+fn is_effect_var(s: Text) -> Bool:
+    return s.len() == 1 and s.is_lower()
+
+fn param_str(p: ast.Param) -> Text:
+    return p.name ++ ": " ++ ("mut " if p.is_mut else "") ++ type_str(p.ty)
+
+fn is_unit(t: ast.TypeExpr) -> Bool:
+    match t:
+        case ast.TypeExpr.named(path: path, args: args, span: _):
+            return path == "Unit" and args.is_empty()
+        case ast.TypeExpr.func(params: _, ret: _, effects: _, span: _):
+            return false
+
+fn tparams_str(tps: List[Text]) -> Text:
+    if tps.is_empty():
+        return ""
+    return "[" ++ tps.join(", ") ++ "]"
+
+fn pub_prefix(public: Bool) -> Text:
+    return "pub " if public else ""
+
+fn fn_header(f: ast.FnDecl) -> Text:
+    why "`pub fn name[T](x: Int) -> Int` (without the trailing colon); `-> Unit` is not printed."
+    ret = "" if is_unit(f.ret) else " -> " ++ type_str(f.ret)
+    return pub_prefix(f.public) ++ "fn " ++ f.name ++ tparams_str(f.tparams) ++ "(" ++ f.params.map(fn(p): param_str(p)).join(", ") ++ ")" ++ ret
+
+fn line(out: mut List[Text], ind: Int, s: Text):
+    out.push(indent_unit.repeat(ind) ++ s)
+
+fn module_text(m: ast.Module) -> Text:
+    out = ["module " ++ m.path]
+    for it in m.items:
+        out.push("")
+        item(out: mut out, it: it)
+    return out.join("\n") ++ "\n"
+
+fn item(out: mut List[Text], it: ast.Item):
+    match it:
+        case ast.Item.fn_item(f):
+            func(out: mut out, f: f)
+        case ast.Item.type_item(t):
+            line(out: mut out, ind: 0, s: pub_prefix(t.public) ++ "type " ++ t.name ++ tparams_str(t.tparams) ++ ":")
+            why_line(out: mut out, reason: t.why)
+            for fd in t.fields:
+                line(out: mut out, ind: 1, s: fd.name ++ ": " ++ type_str(fd.ty))
+            for inv in t.invariants:
+                line(out: mut out, ind: 1, s: "invariant " ++ expr(inv.value))
+        case ast.Item.enum_item(e):
+            line(out: mut out, ind: 0, s: pub_prefix(e.public) ++ "enum " ++ e.name ++ tparams_str(e.tparams) ++ ":")
+            why_line(out: mut out, reason: e.why)
+            for v in e.variants:
+                if v.fields.is_empty():
+                    line(out: mut out, ind: 1, s: v.name)
+                else:
+                    line(out: mut out, ind: 1, s: v.name ++ "(" ++ v.fields.map(fn(fd): fd.name ++ ": " ++ type_str(fd.ty)).join(", ") ++ ")")
+        case ast.Item.const_item(c):
+            line(out: mut out, ind: 0, s: pub_prefix(c.public) ++ "const " ++ c.name ++ ": " ++ type_str(c.ty) ++ " = " ++ expr(c.value))
+        case ast.Item.test_item(t):
+            test_decl(out: mut out, t: t)
+
+fn why_line(out: mut List[Text], reason: Option[Text]):
+    match reason:
+        case some(w):
+            line(out: mut out, ind: 1, s: "why " ++ quote(w))
+        case none:
+            pass
+
+fn opt_type(ty: Option[ast.TypeExpr]) -> Text:
+    match ty:
+        case some(t):
+            return ": " ++ type_str(t)
+        case none:
+            return ""
+
+fn test_decl(out: mut List[Text], t: ast.TestDecl):
+    kw = "property" if t.is_property else "test"
+    line(out: mut out, ind: 0, s: kw ++ " " ++ quote(t.name) ++ ":")
+    for c in t.covers:
+        line(out: mut out, ind: 1, s: "covers " ++ c.value)
+    for fa in t.foralls:
+        line(out: mut out, ind: 1, s: "forall " ++ fa.name ++ ": " ++ type_str(fa.ty))
+    for tl in t.lines:
+        match tl:
+            case ast.TestLine.let_line(name: name, ty: ty, value: value, span: _):
+                line(out: mut out, ind: 1, s: "let " ++ name ++ opt_type(ty) ++ " = " ++ expr(value))
+            case ast.TestLine.expect_line(e: e, span: _):
+                line(out: mut out, ind: 1, s: "expect " ++ expr(e))
+
+fn func(out: mut List[Text], f: ast.FnDecl):
+    line(out: mut out, ind: 0, s: fn_header(f) ++ ":")
+    why_line(out: mut out, reason: f.why)
+    for a in f.allows:
+        line(out: mut out, ind: 1, s: "allow " ++ a.rule ++ " why " ++ quote(a.why))
+    if not f.effects.is_empty():
+        line(out: mut out, ind: 1, s: "effects " ++ effects_str(f.effects))
+    for r in f.requires:
+        line(out: mut out, ind: 1, s: "requires " ++ expr(r.value))
+    for r in f.ensures:
+        line(out: mut out, ind: 1, s: "ensures " ++ expr(r.value))
+    for r in f.examples:
+        line(out: mut out, ind: 1, s: "example " ++ expr(r.value))
+    block(out: mut out, stmts: f.body, ind: 1)
+
+fn block(out: mut List[Text], stmts: List[ast.Stmt], ind: Int):
+    for s in stmts:
+        stmt(out: mut out, s: s, ind: ind)
+
+fn else_block(out: mut List[Text], eb: Option[ast.Block], head: Text, ind: Int):
+    match eb:
+        case some(b):
+            line(out: mut out, ind: ind, s: head)
+            block(out: mut out, stmts: b.body, ind: ind + 1)
+        case none:
+            pass
+
+fn stmt(out: mut List[Text], s: ast.Stmt, ind: Int):
+    match s.kind:
+        case ast.StmtKind.let_stmt(name, ty, value, mutable, implicit):
+            kw = "" if implicit else "var " if mutable else "let "
+            line(out: mut out, ind: ind, s: kw ++ name ++ opt_type(ty) ++ " = " ++ expr(value))
+        case ast.StmtKind.assign(name, value):
+            line(out: mut out, ind: ind, s: name ++ " = " ++ expr(value))
+        case ast.StmtKind.if_stmt(arms, else_body):
+            for i in 0..<arms.len():
+                a = arms.get(i).unwrap()
+                line(out: mut out, ind: ind, s: ("if " if i == 0 else "elif ") ++ expr(a.test) ++ ":")
+                block(out: mut out, stmts: a.body, ind: ind + 1)
+            else_block(out: mut out, eb: else_body, head: "else:", ind: ind)
+        case ast.StmtKind.match_stmt(scrutinee, arms, else_body):
+            line(out: mut out, ind: ind, s: "match " ++ expr(scrutinee) ++ ":")
+            for a in arms:
+                line(out: mut out, ind: ind + 1, s: "case " ++ pattern(a.pattern) ++ ":")
+                block(out: mut out, stmts: a.body, ind: ind + 2)
+            else_block(out: mut out, eb: else_body, head: "case _:", ind: ind + 1)
+        case ast.StmtKind.for_stmt(var: loop_var, ty: ty, iter: iter, body: body):
+            line(out: mut out, ind: ind, s: for_head(loop_var: loop_var, ty: ty, iter: iter))
+            block(out: mut out, stmts: body, ind: ind + 1)
+        case ast.StmtKind.while_stmt(test: cond, bound: limit, body: body):
+            line(out: mut out, ind: ind, s: "while " ++ expr(cond) ++ " bound " ++ expr(limit) ++ ":")
+            block(out: mut out, stmts: body, ind: ind + 1)
+        case ast.StmtKind.return_stmt(_):
+            line(out: mut out, ind: ind, s: simple_stmt(s.kind))
+        case ast.StmtKind.expr_stmt(_):
+            line(out: mut out, ind: ind, s: simple_stmt(s.kind))
+        case ast.StmtKind.fail_stmt(_):
+            line(out: mut out, ind: ind, s: simple_stmt(s.kind))
+        case ast.StmtKind.ignore_stmt(value: _, why: _):
+            line(out: mut out, ind: ind, s: simple_stmt(s.kind))
+        case ast.StmtKind.todo_stmt:
+            line(out: mut out, ind: ind, s: simple_stmt(s.kind))
+        case ast.StmtKind.debug_stmt(_):
+            line(out: mut out, ind: ind, s: simple_stmt(s.kind))
+        case ast.StmtKind.pass_stmt:
+            line(out: mut out, ind: ind, s: simple_stmt(s.kind))
+        case ast.StmtKind.break_stmt:
+            line(out: mut out, ind: ind, s: simple_stmt(s.kind))
+        case ast.StmtKind.continue_stmt:
+            line(out: mut out, ind: ind, s: simple_stmt(s.kind))
+
+fn for_head(loop_var: Text, ty: Option[ast.TypeExpr], iter: ast.ForIter) -> Text:
+    match iter:
+        case ast.ForIter.over(e):
+            return "for " ++ loop_var ++ opt_type(ty) ++ " in " ++ expr(e) ++ ":"
+        case ast.ForIter.range(lo, hi, inclusive):
+            op = "..=" if inclusive else "..<"
+            return "for " ++ loop_var ++ " in " ++ expr_ctx(e: lo, ctx: 5, right: false) ++ op ++ expr_ctx(e: hi, ctx: 5, right: false) ++ ":"
+
+fn simple_stmt(k: ast.StmtKind) -> Text:
+    match k:
+        case ast.StmtKind.return_stmt(value):
+            match value:
+                case some(e):
+                    return "return " ++ expr(e)
+                case none:
+                    return "return"
+        case ast.StmtKind.expr_stmt(e):
+            return expr(e)
+        case ast.StmtKind.fail_stmt(reason):
+            return "fail(why: " ++ quote(reason) ++ ")"
+        case ast.StmtKind.ignore_stmt(value: value, why: reason):
+            return "ignore(value: " ++ expr(value) ++ ", why: " ++ quote(reason) ++ ")"
+        case ast.StmtKind.todo_stmt:
+            return "todo"
+        case ast.StmtKind.pass_stmt:
+            return "pass"
+        case ast.StmtKind.break_stmt:
+            return "break"
+        case ast.StmtKind.continue_stmt:
+            return "continue"
+        case ast.StmtKind.debug_stmt(e):
+            return "debug(value: " ++ expr(e) ++ ")"
+        case ast.StmtKind.let_stmt(name: _, ty: _, value: _, mutable: _, implicit: _):
+            return ""
+        case ast.StmtKind.assign(name: _, value: _):
+            return ""
+        case ast.StmtKind.if_stmt(arms: _, else_body: _):
+            return ""
+        case ast.StmtKind.match_stmt(scrutinee: _, arms: _, else_body: _):
+            return ""
+        case ast.StmtKind.for_stmt(var: _, ty: _, iter: _, body: _):
+            return ""
+        case ast.StmtKind.while_stmt(test: _, bound: _, body: _):
+            return ""
+
+fn pat_field(f: ast.PatField) -> Text:
+    if f.field.is_empty():
+        return f.bind
+    return f.field ++ ": " ++ f.bind
+
+fn pattern(p: ast.Pattern) -> Text:
+    match p:
+        case ast.Pattern.variant_pat(path: path, fields: fields, span: _):
+            if fields.is_empty():
+                return path
+            return path ++ "(" ++ fields.map(fn(f): pat_field(f)).join(", ") ++ ")"
+        case ast.Pattern.int_pat(value: value, span: _):
+            return value.to_text()
+        case ast.Pattern.text_pat(value: value, span: _):
+            return quote(value)
+        case ast.Pattern.bool_pat(value: value, span: _):
+            return value.to_text()
+
+fn expr(e: ast.Expr) -> Text:
+    return expr_ctx(e, 0, false)
+
+fn wrap_if(cond: Bool, s: Text) -> Text:
+    return "(" ++ s ++ ")" if cond else s
+
+fn arg_str(a: ast.Arg) -> Text:
+    m = "mut " if a.is_mut else ""
+    if a.name.is_empty():
+        return m ++ expr(a.value)
+    return a.name ++ ": " ++ m ++ expr(a.value)
+
+fn closure_param(p: ast.ClosureParam) -> Text:
+    return p.name ++ opt_type(p.ty)
+
+fn closure_str(params: List[ast.ClosureParam], ret: Option[ast.TypeExpr], effs: Option[List[Text]], body: ast.Expr) -> Text:
+    r = ""
+    match ret:
+        case some(t):
+            r = " -> " ++ type_str(t)
+        case none:
+            r = ""
+    ef = ""
+    match effs:
+        case some(es):
+            ef = effects_suffix(es)
+        case none:
+            ef = ""
+    return "fn(" ++ params.map(fn(p): closure_param(p)).join(", ") ++ ")" ++ r ++ ef ++ ": " ++ expr(body)
+
+fn expr_ctx(e: ast.Expr, ctx: Int, right: Bool) -> Text:
+    why "Print `e` in a context of binding power `ctx` (0 = top level; 9 = postfix operand)."
+    match e.kind:
+        case ast.ExprKind.int_lit(i):
+            return wrap_if(cond: i < 0 and ctx >= 9, s: i.to_text())
+        case ast.ExprKind.float_lit(f):
+            return wrap_if(cond: f < 0.0 and ctx >= 9, s: fmt_float(f))
+        case ast.ExprKind.text_lit(s):
+            return quote(s)
+        case ast.ExprKind.bool_lit(b):
+            return b.to_text()
+        case ast.ExprKind.list_lit(items):
+            return "[" ++ items.map(fn(x): expr(x)).join(", ") ++ "]"
+        case ast.ExprKind.map_lit(entries):
+            if entries.is_empty():
+                return "{}"
+            return "[" ++ entries.map(fn(en): expr(en.key) ++ ": " ++ expr(en.value)).join(", ") ++ "]"
+        case ast.ExprKind.path(segs):
+            return segs.join(".")
+        case ast.ExprKind.field(base, name):
+            return expr_ctx(e: base, ctx: 9, right: false) ++ "." ++ name
+        case ast.ExprKind.call(callee, args):
+            return expr_ctx(e: callee, ctx: 9, right: false) ++ "(" ++ args.map(fn(a): arg_str(a)).join(", ") ++ ")"
+        case ast.ExprKind.binary(op: op, left: l, right: r):
+            return binary_str(op: op, l: l, r: r, ctx: ctx, right: right)
+        case ast.ExprKind.not_op(x):
+            return wrap_if(cond: ctx > 3, s: "not " ++ expr_ctx(e: x, ctx: 3, right: false))
+        case ast.ExprKind.neg(x):
+            return wrap_if(cond: ctx >= 9, s: "-" ++ expr_ctx(e: x, ctx: 8, right: false))
+        case ast.ExprKind.try_op(x):
+            return expr_ctx(e: x, ctx: 9, right: false) ++ "?"
+        case ast.ExprKind.paren(inner):
+            if paren_needed(inner: inner, ctx: ctx, right: right):
+                return "(" ++ expr_ctx(e: inner, ctx: 0, right: false) ++ ")"
+            return expr_ctx(e: inner, ctx: ctx, right: right)
+        case ast.ExprKind.result_ref:
+            return "result"
+        case ast.ExprKind.old_val(x):
+            return "old(" ++ expr(x) ++ ")"
+        case ast.ExprKind.closure(params: params, ret: ret, effects: effs, body: body):
+            return wrap_if(cond: ctx > 0, s: closure_str(params: params, ret: ret, effs: effs, body: body))
+        case ast.ExprKind.index(base, key):
+            return expr_ctx(e: base, ctx: 9, right: false) ++ "[" ++ expr(key) ++ "]"
+        case ast.ExprKind.cond(test: c, then: a, other: b):
+            s = expr_ctx(e: a, ctx: 1, right: false) ++ " if " ++ expr_ctx(e: c, ctx: 1, right: false) ++ " else " ++ expr_ctx(e: b, ctx: 0, right: true)
+            return wrap_if(cond: ctx > 0, s: s)
+
+fn side(op: ast.BinOp, x: ast.Expr, right: Bool) -> Text:
+    if clarifying_parens(parent: op, child: x):
+        return "(" ++ expr_ctx(e: strip_parens(x), ctx: 0, right: false) ++ ")"
+    return expr_ctx(e: x, ctx: ast.prec(op), right: right)
+
+fn binary_str(op: ast.BinOp, l: ast.Expr, r: ast.Expr, ctx: Int, right: Bool) -> Text:
+    s = side(op: op, x: l, right: false) ++ " " ++ ast.op_text(op) ++ " " ++ side(op: op, x: r, right: true)
+    return wrap_if(cond: needs_parens_bin(p: ast.prec(op), ctx: ctx, right: right), s: s)
+
+fn strip_parens(e: ast.Expr) -> ast.Expr:
+    match e.kind:
+        case ast.ExprKind.paren(x):
+            return strip_parens(x)
+        case ast.ExprKind.int_lit(_):
+            return e
+        case ast.ExprKind.float_lit(_):
+            return e
+        case ast.ExprKind.text_lit(_):
+            return e
+        case ast.ExprKind.bool_lit(_):
+            return e
+        case ast.ExprKind.list_lit(_):
+            return e
+        case ast.ExprKind.map_lit(_):
+            return e
+        case ast.ExprKind.path(_):
+            return e
+        case ast.ExprKind.field(base: _, name: _):
+            return e
+        case ast.ExprKind.call(callee: _, args: _):
+            return e
+        case ast.ExprKind.binary(op: _, left: _, right: _):
+            return e
+        case ast.ExprKind.not_op(_):
+            return e
+        case ast.ExprKind.neg(_):
+            return e
+        case ast.ExprKind.try_op(_):
+            return e
+        case ast.ExprKind.result_ref:
+            return e
+        case ast.ExprKind.old_val(_):
+            return e
+        case ast.ExprKind.closure(params: _, ret: _, effects: _, body: _):
+            return e
+        case ast.ExprKind.index(base: _, key: _):
+            return e
+        case ast.ExprKind.cond(test: _, then: _, other: _):
+            return e
+
+fn is_mul(op: ast.BinOp) -> Bool:
+    return ast.prec(op) == 7
+
+fn clarifying_parens(parent: ast.BinOp, child: ast.Expr) -> Bool:
+    why "Parentheses the canonical form keeps although precedence makes them redundant: mixing `*`, `/`, `//` and `%` in one chain, and `and` inside `or`. Readers misjudge both."
+    match strip_parens(child).kind:
+        case ast.ExprKind.binary(op: c, left: _, right: _):
+            if is_mul(parent) and is_mul(c) and parent != c:
+                return true
+            return parent == ast.BinOp.op_or and c == ast.BinOp.op_and
+        case ast.ExprKind.int_lit(_):
+            return false
+        case ast.ExprKind.float_lit(_):
+            return false
+        case ast.ExprKind.text_lit(_):
+            return false
+        case ast.ExprKind.bool_lit(_):
+            return false
+        case ast.ExprKind.list_lit(_):
+            return false
+        case ast.ExprKind.map_lit(_):
+            return false
+        case ast.ExprKind.path(_):
+            return false
+        case ast.ExprKind.field(base: _, name: _):
+            return false
+        case ast.ExprKind.call(callee: _, args: _):
+            return false
+        case ast.ExprKind.not_op(_):
+            return false
+        case ast.ExprKind.neg(_):
+            return false
+        case ast.ExprKind.try_op(_):
+            return false
+        case ast.ExprKind.paren(_):
+            return false
+        case ast.ExprKind.result_ref:
+            return false
+        case ast.ExprKind.old_val(_):
+            return false
+        case ast.ExprKind.closure(params: _, ret: _, effects: _, body: _):
+            return false
+        case ast.ExprKind.index(base: _, key: _):
+            return false
+        case ast.ExprKind.cond(test: _, then: _, other: _):
+            return false
+
+fn needs_parens_bin(p: Int, ctx: Int, right: Bool) -> Bool:
+    why "Left-associative operators: a right operand of equal precedence needs parentheses; comparisons never chain so both sides do."
+    if ctx == 0:
+        return false
+    if p < ctx:
+        return true
+    return p == ctx and (right or p == 4)
+
+fn paren_needed(inner: ast.Expr, ctx: Int, right: Bool) -> Bool:
+    match inner.kind:
+        case ast.ExprKind.binary(op: op, left: _, right: _):
+            return needs_parens_bin(p: ast.prec(op), ctx: ctx, right: right)
+        case ast.ExprKind.not_op(_):
+            return ctx > 3
+        case ast.ExprKind.cond(test: _, then: _, other: _):
+            return ctx > 0
+        case ast.ExprKind.neg(_):
+            return ctx >= 9
+        case ast.ExprKind.int_lit(i):
+            return i < 0 and ctx >= 9
+        case ast.ExprKind.float_lit(f):
+            return f < 0.0 and ctx >= 9
+        case ast.ExprKind.paren(x):
+            return paren_needed(inner: x, ctx: ctx, right: right)
+        case ast.ExprKind.text_lit(_):
+            return false
+        case ast.ExprKind.bool_lit(_):
+            return false
+        case ast.ExprKind.list_lit(_):
+            return false
+        case ast.ExprKind.map_lit(_):
+            return false
+        case ast.ExprKind.path(_):
+            return false
+        case ast.ExprKind.field(base: _, name: _):
+            return false
+        case ast.ExprKind.call(callee: _, args: _):
+            return false
+        case ast.ExprKind.try_op(_):
+            return false
+        case ast.ExprKind.result_ref:
+            return false
+        case ast.ExprKind.old_val(_):
+            return false
+        case ast.ExprKind.closure(params: _, ret: _, effects: _, body: _):
+            return false
+        case ast.ExprKind.index(base: _, key: _):
+            return false
